@@ -1,7 +1,6 @@
 package internal
 
 import (
-	math_rand "math/rand"
 	"sync"
 )
 
@@ -91,31 +90,4 @@ func (mr *deliveryTracker) drainPending() []*message {
 	}
 
 	return drained
-}
-
-func selectRecipients(candidates []string) []string {
-	n := len(candidates)
-	if n <= 10 {
-		return candidates
-	}
-
-	howMany := math_rand.Intn(n/2-1) + n/2
-
-	result := make([]string, 0, howMany)
-	k := howMany // elements still needed
-
-	for i := range n {
-		remaining := n - i // elements left to visit (including current)
-
-		// Probability of selecting current element = k / remaining
-		if math_rand.Intn(remaining) < k {
-			result = append(result, candidates[i])
-			k-- // one less element needed
-			if k == 0 {
-				break // done selecting
-			}
-		}
-	}
-
-	return result
 }
