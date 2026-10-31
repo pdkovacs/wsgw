@@ -93,11 +93,13 @@ func (mr *deliveryTracker) drainPending() []*message {
 	return drained
 }
 
-func selectRecipients(candidates []string, howMany int) []string {
+func selectRecipients(candidates []string) []string {
 	n := len(candidates)
-	if howMany >= n {
+	if n <= 10 {
 		return candidates
 	}
+
+	howMany := math_rand.Intn(n/2-1) + n/2
 
 	result := make([]string, 0, howMany)
 	k := howMany // elements still needed

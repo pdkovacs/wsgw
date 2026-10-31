@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	math_rand "math/rand"
 	"time"
 	"wsgw/test/e2e/app/pgks/security"
 
@@ -67,12 +66,8 @@ func (cli *client) connectAndListen(ctx context.Context) error {
 }
 
 func (cli *client) createMessage(ctx context.Context, recipientCandidates []string) *message {
-	recipientCount := len(recipientCandidates)
-	if recipientCount > 10 {
-		recipientCount = math_rand.Intn(len(recipientCandidates)/2-1) + len(recipientCandidates)/2
-	}
-	cli.monitoring.incMsgRecipientToReachCounter(ctx, int64(recipientCount))
-	recipients := selectRecipients(recipientCandidates, recipientCount)
+	recipients := selectRecipients(recipientCandidates)
+	cli.monitoring.incMsgRecipientToReachCounter(ctx, int64(len(recipients)))
 
 	msgId := rand.Text()
 
