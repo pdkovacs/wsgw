@@ -90,7 +90,7 @@ func newTestRun(userCount int, testDataPartionCount int, notifyCompleted func(),
 	}
 }
 
-func (r *testRun) createConnectRunClients(ctx context.Context, conf config.Config) {
+func (r *testRun) createConnectRunClients(ctx context.Context, conf config.Config) error {
 	testUsers := conf.PasswordCredentials
 	if r.userCount > 0 {
 		testUsers = conf.PasswordCredentials[:r.userCount]
@@ -103,11 +103,18 @@ func (r *testRun) createConnectRunClients(ctx context.Context, conf config.Confi
 	allUserNames := []string{}
 	wg := sync.WaitGroup{}
 	mux := sync.RWMutex{}
+	var errs []error
 	for _, credentials := range testUsers {
 		wg.Go(func() {
 			cli := newClient(credentials, conf.WsgwUri, r.dlvrTracker, r.monitoring, r.runId)
 			clientContext := zerolog.Ctx(ctx).With().Str("clientUser", credentials.Username).Logger().WithContext(ctx)
-			cli.connectAndListen(clientContext)
+			if connErr := cli.connectAndListen(clientContext); connErr != nil {
+				logger.Error().Stack().Err(connErr).Msg("connectAndListen")
+				mux.Lock()
+				errs = append(errs, connErr)
+				mux.Unlock()
+				return
+			}
 
 			mux.Lock()
 			defer mux.Unlock()
@@ -116,6 +123,10 @@ func (r *testRun) createConnectRunClients(ctx context.Context, conf config.Confi
 		})
 	}
 	wg.Wait()
+
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
 
 	tracer := otel.Tracer(config.OtelScope)
 	for _, cli := range clients {
@@ -142,6 +153,8 @@ func (r *testRun) createConnectRunClients(ctx context.Context, conf config.Confi
 	r.dlvrTracker.watchDraining(r.notifyCompleted)
 
 	r.clients = clients
+
+	return nil
 }
 
 func (r *testRun) sendTestData(ctx context.Context, allMessages map[string]*message, endpoint string, epCredentials security.PasswordCredentials) error {

@@ -97,7 +97,7 @@ func runTestHandler(conf config.Config) func(g *gin.Context) {
 			userCount, userCountConvErr = strconv.Atoi(userCountStr)
 			if userCountConvErr != nil {
 				logger.Error().Err(userCountConvErr).Str("userCountStr", userCountStr).Msg("failed to convert query parameter 'user-count'")
-				g.AbortWithError(http.StatusBadRequest, userCountConvErr)
+				_ = g.AbortWithError(http.StatusBadRequest, userCountConvErr)
 				return
 			}
 			if userCount < 1 {
@@ -114,7 +114,7 @@ func runTestHandler(conf config.Config) func(g *gin.Context) {
 			testDataChunkSize, testDataChunkSizeConvErr = strconv.Atoi(testDataChunkSizeStr)
 			if testDataChunkSizeConvErr != nil {
 				logger.Error().Err(testDataChunkSizeConvErr).Str("testDataChunkSizeStr", testDataChunkSizeStr).Msg("failed to convert query parameter 'testdata-partion-count'")
-				g.AbortWithError(http.StatusBadRequest, testDataChunkSizeConvErr)
+				_ = g.AbortWithError(http.StatusBadRequest, testDataChunkSizeConvErr)
 				return
 			}
 			if testDataChunkSize < 1 {
@@ -131,7 +131,7 @@ func runTestHandler(conf config.Config) func(g *gin.Context) {
 			testRunTimeout, testRunTimeoutConvErr = time.ParseDuration(testRunTimeoutStr)
 			if testRunTimeoutConvErr != nil {
 				logger.Error().Err(testRunTimeoutConvErr).Str("testRunTimeoutStr", testRunTimeoutStr).Msg("failed to convert query parameter 'timeout'")
-				g.AbortWithError(http.StatusBadRequest, testRunTimeoutConvErr)
+				_ = g.AbortWithError(http.StatusBadRequest, testRunTimeoutConvErr)
 				return
 			}
 		}
@@ -151,7 +151,11 @@ func runTestHandler(conf config.Config) func(g *gin.Context) {
 		span.SetAttributes(attribute.KeyValue{Key: "runId", Value: attribute.StringValue(run.runId)})
 		runContext = logger.With().Str("runId", run.runId).Logger().WithContext(runContext)
 
-		run.createConnectRunClients(runContext, conf)
+		err := run.createConnectRunClients(runContext, conf)
+		if err != nil {
+			_ = g.AbortWithError(http.StatusInternalServerError, err)
+			return
+		}
 
 		g.JSON(http.StatusOK, map[string]string{"id": run.runId})
 

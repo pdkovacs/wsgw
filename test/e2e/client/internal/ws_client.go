@@ -1,20 +1,20 @@
 package internal
 
 import (
-	"context"
-	"encoding/base64"
-	"errors"
-	"fmt"
-	"net/http"
-	wsgw "wsgw/internal"
-	"wsgw/pkgs/monitoring"
-	"wsgw/test/e2e/client/internal/config"
+    "context"
+    "encoding/base64"
+    "errors"
+    "fmt"
+    "net/http"
+    wsgw "wsgw/internal"
+    "wsgw/pkgs/monitoring"
+    "wsgw/test/e2e/client/internal/config"
 
-	"github.com/coder/websocket"
-	"github.com/rs/zerolog"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
+    "github.com/coder/websocket"
+    "github.com/rs/zerolog"
+    "go.opentelemetry.io/otel"
+    "go.opentelemetry.io/otel/attribute"
+    "go.opentelemetry.io/otel/trace"
 )
 
 type wsClient struct {
@@ -43,13 +43,17 @@ func (cli *wsClient) connect(ctx context.Context, runId string, username string,
 	logger := zerolog.Ctx(connectCtx).With().Logger()
 	dialOptions := createDialOptions(monitoring.InjectIntoHeader(connectCtx, http.Header{}), createBasicAuthnHeader(username, password))
 	conn, httpResponse, err := wsConnect(connectCtx, cli.wsgwUri, dialOptions)
-	if err != nil || httpResponse.StatusCode != http.StatusSwitchingProtocols {
-		logger.Error().Err(err).Int("httpStatus", httpResponse.StatusCode).Str("wsgwUri", cli.wsgwUri).Msg("failed to connect to wsgw")
+	if err != nil {
+		lgr := logger.Error().Err(err).Str("wsgwUri", cli.wsgwUri)
+		if httpResponse != nil {
+			lgr = lgr.Int("httpStatus", httpResponse.StatusCode)
+		}
+		lgr.Msg("failed to connect to wsgw")
 		return httpResponse, err
 	}
 
 	go func() {
-		defer conn.Close(websocket.StatusNormalClosure, "closing connection")
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "closing connection") }()
 		readFromAppLogger := logger.With().Logger()
 		for {
 			readFromAppLogger.Debug().Msg("waiting for input on wsconn...")
