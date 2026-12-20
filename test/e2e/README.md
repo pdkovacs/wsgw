@@ -23,3 +23,11 @@
     the app is going to send a message
     with the content of `${connectionId}-${messageCommonPart}-${clientId}` to the clients
     in the `clientIds` list.
+
+## Sample test run
+
+```
+time curl -i -u 'user1:crixcrax1' -X POST 'http://wsgw-e2e-client.internal/run?timeout=5m&user-count=128'
+```
+
+`user-count` is the number of users (and messages) to run with; see `doc/DONE.md` for timings with larger values.
