@@ -239,5 +239,5 @@ this change.
   happens today.
 - The README describes a rate limit of 1 message per 100 ms, which the code doesn't apply: the limiter is created, but
   its only call is commented out (`internal/ws.go`). It stays out of the tuning hints, for a separate issue.
-- `wsgw-node-ref` has its own `E2EAPP_HTTP2` switch. It is off by default and keeps working, but its `.env.h2-*`
-  setups will break. Not decided yet.
+- `wsgw-node-ref` had its own `E2EAPP_HTTP2` switch. It was removed there too on 2026-12-21, in a separate commit
+  of that repo (`beef210`), and its env files are now `.env.dyndb` and `.env.dyndb-app3`.
