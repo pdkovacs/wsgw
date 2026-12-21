@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -15,6 +16,7 @@ type Config struct {
 	ServerPort           int
 	Http2                bool
 	AppBaseUrl           string
+	MaxIdleAppConns      int
 	AckNewConnWithConnId bool
 	LoadBalancerAddress   string // TODO: remove this
 	OtlpEndpoint          string
@@ -25,6 +27,8 @@ type Config struct {
 }
 
 const envNamePrefix = "WSGW_"
+
+const DefaultMaxIdleAppConns = 1024
 
 func GetConfig(args []string) Config {
 	var k = koanf.New(".")
@@ -48,6 +52,7 @@ func GetConfig(args []string) Config {
 		ServerPort:            k.Int("SERVER_PORT"),
 		Http2:                 k.Bool("HTTP2"),
 		AppBaseUrl:            k.String("APP_BASE_URL"),
+		MaxIdleAppConns:       positiveInt(k, "MAX_IDLE_APP_CONNS", DefaultMaxIdleAppConns),
 		AckNewConnWithConnId:  k.Bool("ACK_NEW_CONN_WITH_CONN_ID"),
 		LoadBalancerAddress:   k.String("LOAD_BALANCER_ADDRESS"),
 		OtlpEndpoint:          k.String("OTLP_ENDPOINT"),
@@ -56,6 +61,20 @@ func GetConfig(args []string) Config {
 		OtlpServiceInstanceId: k.String("OTLP_SERVICE_INSTANCE_ID"),
 		OtlpTraceSampleAll:    k.Bool("OTLP_TRACE_SAMPLE_ALL"),
 	}
+}
+
+// positiveInt returns the setting's value, or defaultValue if it isn't set. It panics if the value isn't a positive
+// integer, so that a mistyped setting stops the gateway at startup instead of being replaced with the default.
+func positiveInt(k *koanf.Koanf, key string, defaultValue int) int {
+	if !k.Exists(key) {
+		return defaultValue
+	}
+	text := k.String(key)
+	value, err := strconv.Atoi(text)
+	if err != nil || value < 1 {
+		panic(fmt.Sprintf("%s%s must be a positive integer, not %q", envNamePrefix, key, text))
+	}
+	return value
 }
 
 var instanceId string

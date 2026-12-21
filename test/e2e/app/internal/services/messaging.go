@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 	wsgw "wsgw/internal"
+	"wsgw/pkgs/httppool"
 	"wsgw/pkgs/monitoring"
 	"wsgw/test/e2e/app/internal/config"
 	"wsgw/test/e2e/app/pgks/dto"
@@ -24,17 +25,13 @@ import (
 	"golang.org/x/net/http2"
 )
 
-const (
-	numCoroutines int = 16
-)
-
-// NewWsgwHttpClient returns an HTTP client tuned for sending messages to wsgw.
+// NewWsgwHttpClient returns an HTTP client for sending messages to wsgw.
 // When http2Enabled is true the client speaks h2c (HTTP/2 cleartext), multiplexing
-// all concurrent sends over a single TCP connection — eliminating the per-host
-// connection-count pressure that causes ephemeral-port exhaustion under high load.
-// When false it falls back to an HTTP/1.1 client with a connection pool sized to
-// the worker concurrency (numCoroutines).
-func NewWsgwHttpClient(http2Enabled bool) http.Client {
+// all concurrent sends over a single TCP connection.
+// When false it is an HTTP/1.1 client that keeps up to maxIdleConns idle connections
+// for reuse, and reports the pool's metrics as e2e.app.wsgw.*. That has to be at least
+// the number of pushes that run at once, or closed connections pile up in TIME_WAIT.
+func NewWsgwHttpClient(http2Enabled bool, maxIdleConns int) (http.Client, error) {
 	if http2Enabled {
 		return http.Client{
 			Transport: &http2.Transport{
@@ -47,24 +44,18 @@ func NewWsgwHttpClient(http2Enabled bool) http.Client {
 				},
 			},
 			Timeout: 90 * time.Second,
-		}
+		}, nil
 	}
-	return http.Client{
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   30 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			MaxIdleConnsPerHost:   numCoroutines,
-			ResponseHeaderTimeout: 90 * time.Second,
-			MaxIdleConns:          100,
-			IdleConnTimeout:       90 * time.Second,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ExpectContinueTimeout: 10 * time.Second,
-		},
-		Timeout: 90 * time.Second,
+	client, err := httppool.NewClient(httppool.Options{
+		MaxIdleConns: maxIdleConns,
+		Timeout:      90 * time.Second,
+		MetricPrefix: "e2e.app.wsgw",
+		OtelScope:    config.OtelScope,
+	})
+	if err != nil {
+		return http.Client{}, err
 	}
+	return *client, nil
 }
 
 func SendMessage(ctx context.Context, httpClient http.Client, wsgwUrl string, userId string, message *dto.E2EMessage, wsConnIds []string, discardConnId func(connId string)) error {

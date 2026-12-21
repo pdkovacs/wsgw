@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"wsgw/internal/config"
+	"wsgw/pkgs/httppool"
 	loadmanagement "wsgw/pkgs/loadmanegement"
 	"wsgw/pkgs/monitoring"
 
@@ -61,12 +62,26 @@ type applicationURLs interface {
 	message(connId ConnectionID) string
 }
 
+const appRequestTimeout = 15 * time.Second
+
 var httpClient http.Client = http.Client{
-	Timeout: time.Second * 15,
+	Timeout: appRequestTimeout,
 }
 
-func configureAppHTTPClient(http2Enabled bool) {
+// configureAppHTTPClient sets up the client for the calls to the backend. Over HTTP/1.1 it keeps up to
+// maxIdleConns idle connections for reuse, and reports the pool's metrics as wsgw.app.*.
+func configureAppHTTPClient(http2Enabled bool, maxIdleConns int) {
 	if !http2Enabled {
+		client, err := httppool.NewClient(httppool.Options{
+			MaxIdleConns: maxIdleConns,
+			Timeout:      appRequestTimeout,
+			MetricPrefix: "wsgw.app",
+			OtelScope:    config.OtelScope,
+		})
+		if err != nil {
+			panic(fmt.Sprintf("failed to create the HTTP client for the backend: %v", err))
+		}
+		httpClient = *client
 		return
 	}
 	httpClient.Transport = &http2.Transport{

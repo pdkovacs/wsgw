@@ -12,7 +12,7 @@ This project uses [Task](https://taskfile.dev/) (`task` CLI) for automation:
 
 ```bash
 task build        # Build the Linux amd64 executable
-task test-all     # Run all tests: go test -v -parallel 1 -timeout 600s ./test/...
+task test-all     # Run all tests: go test -v -parallel 1 -timeout 600s ./pkgs/... ./test/...
 task test-single  # Run a single suite (default: TestClusterSupportTestSuite)
 task clean        # Clear test cache
 task watch        # Watch and rebuild on file changes (requires fswatch)

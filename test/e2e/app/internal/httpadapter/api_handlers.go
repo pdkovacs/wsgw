@@ -34,12 +34,17 @@ func newAPIHandler(
 	wsgwUrl string,
 	wsConnections conntrack.WsConnections,
 	http2Enabled bool,
+	maxIdleWsgwConns int,
 ) *APIHandler {
+	httpClient, err := services.NewWsgwHttpClient(http2Enabled, maxIdleWsgwConns)
+	if err != nil {
+		panic(fmt.Sprintf("failed to create the HTTP client for wsgw: %v", err))
+	}
 	return &APIHandler{
 		wsgwUrl:       wsgwUrl,
 		wsConnections: wsConnections,
 		metrics:       newAPIHandlerMetrics(),
-		httpClient:    services.NewWsgwHttpClient(http2Enabled),
+		httpClient:    httpClient,
 	}
 }
 

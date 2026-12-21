@@ -85,6 +85,7 @@ All configuration is via environment variables, prefixed `WSGW_`.
 | `WSGW_SERVER_PORT` | — | Listening port. **Required.** |
 | `WSGW_APP_BASE_URL` | — | Base URL of the backend (e.g. `http://app:8080`). **Required.** |
 | `WSGW_HTTP2` | `false` | Enable H2C between wsgw and the backend. |
+| `WSGW_MAX_IDLE_APP_CONNS` | `1024` | Idle HTTP/1.1 connections to the backend kept for reuse, per wsgw instance. See [Tuning](#tuning). |
 | `WSGW_ACK_NEW_CONN_WITH_CONN_ID` | `false` | Return the connection ID as the `X-WSGW-CONNECTION-ID` header on the `GET /connect` response. |
 | `WSGW_LOAD_BALANCER_ADDRESS` | `""` | Allowed `Origin` for the WS handshake. *Slated for removal.* |
 | `WSGW_OTLP_ENDPOINT` | `""` | OTLP/HTTP exporter endpoint for traces & metrics. Empty disables OTel export. |
@@ -93,9 +94,47 @@ All configuration is via environment variables, prefixed `WSGW_`.
 | `WSGW_OTLP_SERVICE_INSTANCE_ID` | hostname | OTel `service.instance.id` resource attribute. |
 | `WSGW_OTLP_TRACE_SAMPLE_ALL` | `false` | Sample every trace (otherwise the SDK default). |
 
+## Tuning
+
+The metrics below are named as Prometheus shows them when they arrive over OTLP: dots become underscores, and counters get `_total`. wsgw exports them every 5 seconds.
+
+### `WSGW_MAX_IDLE_APP_CONNS`
+
+wsgw calls the backend over HTTP/1.1: when a client connects, when it disconnects, and for each frame a client sends. A connection carries one call at a time. After the call, it waits in a pool for the next one, for at most 60 seconds. The pool keeps up to `WSGW_MAX_IDLE_APP_CONNS` idle connections, and closes the others.
+
+Each closed connection leaves a socket in TIME_WAIT on wsgw's side for a minute, and the next call needs a new connection. When many clients connect at once, after a restart for example, a pool that is too small turns most calls into new connections. Linux has 28,232 local ports for connections to one backend address by default, so about 470 new connections per second, sustained for a minute, use them all up.
+
+The metrics:
+
+- `wsgw_app_peak_in_flight_requests`: the most calls in progress at once since the previous export. This is how many connections the pool needs.
+- `wsgw_app_connections_opened_total` and `wsgw_app_connections_open`: connections opened, and open now (in use or idle).
+- `wsgw_app_requests_total`: calls, by `reused` (`true` if the call found an idle connection) and `outcome` (`ok` or `error`).
+
+What they tell:
+
+- **The pool is too small** if the peak exceeds the setting, and connections keep being opened while the load is steady. Raise the setting to at least the highest peak:
+
+  ```
+  max_over_time(wsgw_app_peak_in_flight_requests[1d])
+  sum(rate(wsgw_app_requests_total{reused="false"}[5m])) / sum(rate(wsgw_app_requests_total[5m]))
+  ```
+
+  To see the sockets in TIME_WAIT: `kubectl exec deploy/wsgw -- cat /proc/net/sockstat`, the number after `tw` on the `TCP:` line.
+- **Connections are opened, but the peak is below the setting**: then the pool isn't the cause. Either the connections had no call for 60 seconds, which is normal when the load comes in bursts, or the backend closed them. Backends close connections after their own idle timeout (5 seconds by default in Node's `http` server), or after a number of requests (100 by default in Tomcat's `maxKeepAliveRequests`).
+- **Calls fail on reused connections** (`wsgw_app_requests_total{reused="true", outcome="error"}`): the backend probably closed the connection just when wsgw reused it. Make the backend's idle timeout longer than wsgw's 60 seconds.
+- **A larger setting costs nothing until it is needed.** The pool only keeps connections that a burst opened, and closes them after 60 seconds without use. Lower the setting only if the backend can't hold that many connections from every wsgw instance at once.
+
+### The backend's pool towards wsgw
+
+The pushes (`POST /message/{connectionId}`) are usually the busiest direction, and the same holds for the backend's HTTP client. It needs at least as many idle connections to wsgw as it sends pushes at once, and an idle timeout shorter than wsgw's 90 seconds. wsgw can't see that pool. The backend has to watch it, as the [e2e test app](test/e2e/README.md#connection-pool-to-wsgw) does with the same metrics.
+
+### A fixed limit worth watching
+
+`wsgw_push_attempts_total{outcome="overload"}` counts the pushes that got a `503` because the connection's queue of 1024 messages was full. No setting changes this: the client, or its network, doesn't keep up with what the backend sends it.
+
 ## Observability
 
-wsgw is instrumented with OpenTelemetry traces and metrics, exported via OTLP/HTTP (set `WSGW_OTLP_ENDPOINT`). Notable metrics include active connections, deliveries, read/write errors, and per-connection backpressure. Traces cover the connect, push, and disconnect paths.
+wsgw is instrumented with OpenTelemetry traces and metrics, exported via OTLP/HTTP (set `WSGW_OTLP_ENDPOINT`). Notable metrics include active connections, deliveries, read/write errors, per-connection backpressure, and the connection pool to the backend (see [Tuning](#tuning)). Traces cover the connect, push, and disconnect paths.
 
 Logs are structured JSON via zerolog. A LogQL example for the [`test/e2e/`](test/e2e/) harness:
 

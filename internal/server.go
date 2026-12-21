@@ -113,7 +113,7 @@ func (s *Server) Stop(ctx context.Context) error {
 }
 
 func createWsgwRequestHandler(configuration config.Config, createConnectionId func(ctx context.Context) ConnectionID) *gin.Engine {
-	configureAppHTTPClient(configuration.Http2)
+	configureAppHTTPClient(configuration.Http2, configuration.MaxIdleAppConns)
 
 	rootEngine := gin.Default()
 

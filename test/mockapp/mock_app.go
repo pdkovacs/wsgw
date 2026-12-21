@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	wsgw "wsgw/internal"
 
@@ -38,6 +39,8 @@ type MockApp interface {
 	ExpectConnDisconn(connId wsgw.ConnectionID)
 	GetCalls(connId wsgw.ConnectionID) []mock.Call
 	OnDisconnect(connectionId wsgw.ConnectionID) chan struct{}
+	// NewConnectionCount is the number of HTTP connections accepted so far.
+	NewConnectionCount() int64
 }
 
 type MessageJSON map[string]string
@@ -74,6 +77,7 @@ type mockApplication struct {
 	logger       zerolog.Logger
 	connMocks    map[string]*MyMock
 	connMocksMux sync.Mutex
+	newConns     atomic.Int64
 }
 
 func NewMockApp(getwsgwUrl func() string) MockApp {
@@ -96,8 +100,16 @@ func (m *mockApplication) Start(ctx context.Context) error {
 		return fmt.Errorf("failed to create mockApp request handler: %w", creHandlerErr)
 	}
 
+	server := &http.Server{
+		Handler: handler,
+		ConnState: func(_ net.Conn, state http.ConnState) {
+			if state == http.StateNew {
+				m.newConns.Add(1)
+			}
+		},
+	}
 	go func() {
-		serveErr := http.Serve(listener, handler)
+		serveErr := server.Serve(listener)
 		if serveErr != nil {
 			m.logger.Error().Err(serveErr)
 		}
@@ -112,6 +124,10 @@ func (m *mockApplication) Start(ctx context.Context) error {
 
 func (m *mockApplication) GetAppAddress() string {
 	return m.listener.Addr().String()
+}
+
+func (m *mockApplication) NewConnectionCount() int64 {
+	return m.newConns.Load()
 }
 
 func (m *mockApplication) Stop(ctx context.Context) {

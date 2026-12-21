@@ -31,3 +31,9 @@ time curl -i -u 'user1:crixcrax1' -X POST 'http://wsgw-e2e-client.internal/run?t
 ```
 
 `user-count` is the number of users (and messages) to run with; see `doc/DONE.md` for timings with larger values.
+
+## Connection pool to wsgw
+
+The test app sends its pushes to wsgw over HTTP/1.1, and keeps up to `E2EAPP_MAX_IDLE_WSGW_CONNS` idle connections for reuse (1024 by default). It runs 4 pushes at a time for each message, and all messages at once, so it needs about 4 × users / app replicas connections. 1024 is enough for 256 users with one replica.
+
+Its pool reports the same metrics as wsgw's pool towards the backend, under `e2e_app_wsgw_` instead of `wsgw_app_`. See [Tuning](../../README.md#tuning) for what they tell.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"wsgw/test/e2e/app/pgks/security"
@@ -18,6 +19,7 @@ type Config struct {
 	ServerHostname        string
 	ServerPort            int
 	Http2                 bool
+	MaxIdleWsgwConns      int
 	ServerURLContext      string
 	SessionMaxAge         int
 	LoadBalancerAddress   string
@@ -40,6 +42,8 @@ type Config struct {
 }
 
 const envNamePrefix = "E2EAPP_"
+
+const DefaultMaxIdleWsgwConns = 1024
 
 type ConnectionTrackingType string
 
@@ -126,10 +130,16 @@ func GetConfig(args []string) (Config, error) {
 		return Config{}, conntrackValidationErr
 	}
 
+	maxIdleWsgwConns, maxIdleWsgwConnsErr := positiveInt(k, "MAX_IDLE_WSGW_CONNS", DefaultMaxIdleWsgwConns)
+	if maxIdleWsgwConnsErr != nil {
+		return Config{}, maxIdleWsgwConnsErr
+	}
+
 	return Config{
 		ServerHostname:        k.String("SERVER_HOSTNAME"),
 		ServerPort:            k.Int("SERVER_PORT"),
 		Http2:                 k.Bool("HTTP2"),
+		MaxIdleWsgwConns:      maxIdleWsgwConns,
 		LoadBalancerAddress:   k.String("LOAD_BALANCER_ADDRESS"),
 		PasswordCredentials:   pwdcreds, // parsed from PASSWORD_CREDENTIALS
 		SessionDB:             k.String("SESSIONDB_NAME"),
@@ -148,6 +158,19 @@ func GetConfig(args []string) (Config, error) {
 		OtlpServiceInstanceId: k.String("OTLP_SERVICE_INSTANCE_ID"),
 		OtlpTraceSampleAll:    k.Bool("OTLP_TRACE_SAMPLE_ALL"),
 	}, nil
+}
+
+// positiveInt returns the setting's value, or defaultValue if it isn't set.
+func positiveInt(k *koanf.Koanf, key string, defaultValue int) (int, error) {
+	if !k.Exists(key) {
+		return defaultValue, nil
+	}
+	text := k.String(key)
+	value, err := strconv.Atoi(text)
+	if err != nil || value < 1 {
+		return 0, fmt.Errorf("%s%s must be a positive integer, not %q", envNamePrefix, key, text)
+	}
+	return value, nil
 }
 
 func parseJson(value string, parsed any) error {

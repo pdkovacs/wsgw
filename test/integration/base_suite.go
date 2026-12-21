@@ -60,6 +60,7 @@ func (s *baseTestSuite) SetupSuite() {
 		ServerHost:           "localhost",
 		ServerPort:           0,
 		AppBaseUrl:           fmt.Sprintf("http://%s", s.mockApp.GetAppAddress()),
+		MaxIdleAppConns:      config.DefaultMaxIdleAppConns,
 		AckNewConnWithConnId: true,
 		LoadBalancerAddress:  "",
 	}
