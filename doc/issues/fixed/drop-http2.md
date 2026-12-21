@@ -101,7 +101,7 @@ the least to expect at 256 users, if they all connect at once.
   throwaway branch `larger-pool` (`fa4b696`), so it has to be rebuilt.
 - `larger-pool` only has the two limits in `messaging.go` fixed at 1024. It can go once the setting exists.
 - `test/e2e/README.md` has an uncommitted change that doesn't belong to this.
-- [The shared message race](e2e-app-shared-message-race.md) is in the same file, `messaging.go`. Fix it separately.
+- [The shared message race](../e2e-app-shared-message-race.md) is in the same file, `messaging.go`. Fix it separately.
 - What Java needed, and Go didn't in these runs: a longer accept queue (1024). Go uses the system's limit, 4096 here,
   and had no overflows with up to 1,029 new connections per run.
 
