@@ -162,6 +162,86 @@ func TestAPoolSmallerThanTheLoadOpensNewConnections(t *testing.T) {
 	assert.EqualValues(t, concurrency, values["peak_in_flight_requests"][noAttributes()])
 }
 
+// A request that waits for a new connection takes one that another request returns, if that comes first. Its own
+// connection, once dialed, goes to the pool, and the next request counts as reused on it, although it is the
+// connection's first. So reused="false" counts fewer requests than connections.opened: the measurements on minikube
+// showed it with 2 idle connections and 256 users: about 505 connections opened for 512 requests, and still 7 to 26 %
+// of the requests counted as reused. The tuning hints use connections.opened for this reason.
+func TestAConnectionDialedButNotNeededCountsAsReusedOnItsFirstRequest(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/held" {
+			<-release
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	var newConns atomic.Int64
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	client, reader := newTestClient(t, 2)
+
+	// The second dial waits until the test lets it go on.
+	secondDialStarted, letSecondDialGoOn, secondDialDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	transport := client.Transport.(*instrumentedTransport).base.(*http.Transport)
+	countedDial := transport.DialContext
+	var dials atomic.Int64
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		switch dials.Add(1) {
+		case 1:
+			return countedDial(ctx, network, addr)
+		case 2:
+			close(secondDialStarted)
+			<-letSecondDialGoOn
+			defer close(secondDialDone)
+			return countedDial(ctx, network, addr)
+		default:
+			t.Error("a third connection was dialed")
+			return countedDial(ctx, network, addr)
+		}
+	}
+
+	get := func(path string) {
+		response, err := client.Get(srv.URL + path)
+		if !assert.NoError(t, err) {
+			return
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+	}
+
+	// A holds the first connection, so B has to dial the second.
+	var a sync.WaitGroup
+	a.Go(func() { get("/held") })
+	var b sync.WaitGroup
+	b.Go(func() { get("/") })
+	<-secondDialStarted
+
+	// A returns the first connection, and B, still waiting for its own, takes it.
+	close(release)
+	a.Wait()
+	b.Wait()
+
+	// B's connection arrives when B no longer needs it, and goes to the pool.
+	close(letSecondDialGoOn)
+	<-secondDialDone
+	time.Sleep(200 * time.Millisecond)
+
+	// C takes it from the pool: its first request, counted as reused.
+	get("/")
+
+	assert.EqualValues(t, 2, newConns.Load())
+	values := collect(t, reader)
+	assert.EqualValues(t, 2, values["connections.opened"][noAttributes()])
+	assert.EqualValues(t, 1, values["requests"][requestsWith(false, "ok")])
+	assert.EqualValues(t, 2, values["requests"][requestsWith(true, "ok")])
+}
+
 func TestAFailedRequestIsCountedAsAnError(t *testing.T) {
 	srv := newServer(t, 1)
 	url := srv.URL

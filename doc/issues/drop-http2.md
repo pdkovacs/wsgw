@@ -193,8 +193,9 @@ connections or listen overflows in any of the 12 runs:
   requests had `reused=false`; at 2, 507 of 512 requests needed a new connection, and 7 to 26 % were still counted as
   reused. Go marks a connection as reused when it goes into the pool. A request waiting for its own new connection
   takes one that another request has just returned, and the new one goes into the pool without having carried a
-  request. The hints now use `connections.opened` / `requests` for the share of new connections. The tests in
-  `httppool_test.go` don't see this: their server holds the requests until all have arrived.
+  request. The hints now use `connections.opened` / `requests` for the share of new connections. The other tests
+  in `httppool_test.go` don't see this, because their server holds the requests until all have arrived, so
+  `TestAConnectionDialedButNotNeededCountsAsReusedOnItsFirstRequest` recreates it.
 - **Also added to the hints: TIME_WAIT is a sign only compared with the connections opened.** The clients now close
   idle connections at 60 s, before the servers at 90 s, so the sockets in TIME_WAIT moved to the client side: in the
   app from about 270 to about 1,035 at 256 users, in the gateway as many as it opened.
