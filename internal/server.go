@@ -15,8 +15,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/rs/xid"
 	"github.com/rs/zerolog"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 )
 
 type EndpointPath string
@@ -81,15 +79,9 @@ func (s *Server) start(serverCtx context.Context, configuration config.Config, r
 		ready(serverCtx, portAsInt, s.Stop)
 	}
 
-	var handler http.Handler = r
-	if configuration.Http2 {
-		handler = h2c.NewHandler(r, &http2.Server{})
-		logger.Info().Msg("HTTP/2 (h2c) enabled")
-	}
-
 	server := &http.Server{
 		BaseContext:       func(l net.Listener) context.Context { return serverCtx },
-		Handler:           handler,
+		Handler:           r,
 		ReadHeaderTimeout: 90 * time.Second,
 		ReadTimeout:       90 * time.Second,
 		WriteTimeout:      90 * time.Second,
@@ -113,7 +105,7 @@ func (s *Server) Stop(ctx context.Context) error {
 }
 
 func createWsgwRequestHandler(configuration config.Config, createConnectionId func(ctx context.Context) ConnectionID) *gin.Engine {
-	configureAppHTTPClient(configuration.Http2, configuration.MaxIdleAppConns)
+	configureAppHTTPClient(configuration.MaxIdleAppConns)
 
 	rootEngine := gin.Default()
 

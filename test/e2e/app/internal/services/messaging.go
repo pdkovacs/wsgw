@@ -2,12 +2,10 @@ package services
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -22,30 +20,12 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
-	"golang.org/x/net/http2"
 )
 
-// NewWsgwHttpClient returns an HTTP client for sending messages to wsgw.
-// When http2Enabled is true the client speaks h2c (HTTP/2 cleartext), multiplexing
-// all concurrent sends over a single TCP connection.
-// When false it is an HTTP/1.1 client that keeps up to maxIdleConns idle connections
-// for reuse, and reports the pool's metrics as e2e.app.wsgw.*. That has to be at least
-// the number of pushes that run at once, or closed connections pile up in TIME_WAIT.
-func NewWsgwHttpClient(http2Enabled bool, maxIdleConns int) (http.Client, error) {
-	if http2Enabled {
-		return http.Client{
-			Transport: &http2.Transport{
-				AllowHTTP: true,
-				DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
-					return (&net.Dialer{
-						Timeout:   30 * time.Second,
-						KeepAlive: 30 * time.Second,
-					}).DialContext(ctx, network, addr)
-				},
-			},
-			Timeout: 90 * time.Second,
-		}, nil
-	}
+// NewWsgwHttpClient returns an HTTP/1.1 client for sending messages to wsgw. It keeps up to maxIdleConns idle
+// connections for reuse, and reports the pool's metrics as e2e.app.wsgw.*. That has to be at least the number of
+// pushes that run at once, or closed connections pile up in TIME_WAIT.
+func NewWsgwHttpClient(maxIdleConns int) (http.Client, error) {
 	client, err := httppool.NewClient(httppool.Options{
 		MaxIdleConns: maxIdleConns,
 		Timeout:      90 * time.Second,

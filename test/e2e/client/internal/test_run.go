@@ -2,7 +2,6 @@ package internal
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,27 +23,15 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
-	"golang.org/x/net/http2"
 )
 
 const (
 	numCoroutines int = 16
 )
 
-func newHTTPClient(http2Enabled bool) *http.Client {
-	var transport http.RoundTripper
-	if http2Enabled {
-		transport = &http2.Transport{
-			AllowHTTP: true,
-			DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
-				return (&net.Dialer{
-					Timeout:   30 * time.Second,
-					KeepAlive: 30 * time.Second,
-				}).DialContext(ctx, network, addr)
-			},
-		}
-	} else {
-		transport = &http.Transport{
+func newHTTPClient() *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
 			Proxy: http.ProxyFromEnvironment,
 			DialContext: (&net.Dialer{
 				Timeout:   30 * time.Second,
@@ -56,11 +43,8 @@ func newHTTPClient(http2Enabled bool) *http.Client {
 			IdleConnTimeout:       90 * time.Second,
 			TLSHandshakeTimeout:   10 * time.Second,
 			ExpectContinueTimeout: 10 * time.Second,
-		}
-	}
-	return &http.Client{
-		Transport: transport,
-		Timeout:   90 * time.Second,
+		},
+		Timeout: 90 * time.Second,
 	}
 }
 
@@ -75,7 +59,7 @@ type testRun struct {
 	httpClient        *http.Client
 }
 
-func newTestRun(userCount int, testDataPartionCount int, notifyCompleted func(), http2Enabled bool) *testRun {
+func newTestRun(userCount int, testDataPartionCount int, notifyCompleted func()) *testRun {
 	runId := uuid.NewString()
 	monitoring := createMetrics(runId)
 
@@ -86,7 +70,7 @@ func newTestRun(userCount int, testDataPartionCount int, notifyCompleted func(),
 		dlvrTracker:       newDeliveryTracker(),
 		monitoring:        monitoring,
 		notifyCompleted:   notifyCompleted,
-		httpClient:        newHTTPClient(http2Enabled),
+		httpClient:        newHTTPClient(),
 	}
 }
 

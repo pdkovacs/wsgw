@@ -1,7 +1,7 @@
 # Drop HTTP/2, and use large enough connection pools instead
 
-Draft, 2026-12-20. Steps 1 to 4 of [the plan](#plan) at the end are done, step 5 is next. Written for a new session, from the measurements made
-while working on `wsgw-jakarta`, where HTTP/2 is already gone (`ef06c6e`).
+**Done on 2026-12-21**: all five steps of [the plan](#plan) at the end. Drafted on 2026-12-20 for a new session, from
+the measurements made while working on `wsgw-jakarta`, where HTTP/2 is already gone (`ef06c6e`).
 
 ## Why
 
@@ -214,6 +214,24 @@ connections or listen overflows in any of the 12 runs:
 - **Docs**: the `WSGW_HTTP2` row goes, the comment on `stripWSUpgradeHeaders` is reworded (the function stays), and
   this file and [the small pool](e2e-app-small-connection-pool.md) are marked done. `DONE.md` stays as it is.
 - **Check**: build, vet, `task test-all`, a search for leftover `http2` and `h2c`, and one more round at 256 users.
+
+**Done on 2026-12-21.** Build, vet and `task test-all` pass. The search finds two mentions, both on purpose: the new
+comment on `stripWSUpgradeHeaders`, and a TODO about HTTP/2 towards AWS in the e2e app's DynamoDB client.
+`golang.org/x/net` stays in `go.mod` as an indirect dependency: gin imports it. The old config maps stay in the
+cluster's `wsgw-e2e` namespace, unused.
+
+The round at 256 users (`1221-1426-go-no-http2-256`) matches the one with both pools at 1024 (runs 2 to 4, no errors,
+failed connections or listen overflows):
+
+| | Both pools 1024 | HTTP/2 removed |
+|---|---|---|
+| Pushes/s | 18,864 | 18,871 |
+| New connections: app, gateway | 1,029, 257 | 1,027, 256 |
+
+**Deploy with `NAMESPACE=wsgw-e2e` on the command line**, as in `task e2e:k8s-impl:app NAMESPACE=wsgw-e2e`. Without
+it, Task 3.55 picks either taskfile's default at random, `default` from `deploy/k8s` or `wsgw-e2e` from
+`test/e2e/deploy/k8s`, for any of the three deploy tasks: 10 to 30 % of dry runs went to `default`, already before
+this change.
 
 ### Not part of this
 

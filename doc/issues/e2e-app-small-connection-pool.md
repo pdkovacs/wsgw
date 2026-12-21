@@ -1,5 +1,8 @@
 # e2e app: the small HTTP/1.1 connection pool causes the TIME_WAIT sockets
 
+**Fixed on 2026-12-21**: the e2e app keeps up to `E2EAPP_MAX_IDLE_WSGW_CONNS` idle connections to wsgw, 1024 by
+default, and HTTP/2 is gone. See [Drop HTTP/2](drop-http2.md).
+
 Measured on 2026-12-20. It affects the e2e test app only, and only with `HTTP2=false`.
 
 ## The problem

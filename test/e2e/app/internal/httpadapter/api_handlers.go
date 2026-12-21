@@ -33,10 +33,9 @@ type APIHandler struct {
 func newAPIHandler(
 	wsgwUrl string,
 	wsConnections conntrack.WsConnections,
-	http2Enabled bool,
 	maxIdleWsgwConns int,
 ) *APIHandler {
-	httpClient, err := services.NewWsgwHttpClient(http2Enabled, maxIdleWsgwConns)
+	httpClient, err := services.NewWsgwHttpClient(maxIdleWsgwConns)
 	if err != nil {
 		panic(fmt.Sprintf("failed to create the HTTP client for wsgw: %v", err))
 	}

@@ -18,7 +18,6 @@ import (
 type Config struct {
 	ServerHostname        string
 	ServerPort            int
-	Http2                 bool
 	MaxIdleWsgwConns      int
 	ServerURLContext      string
 	SessionMaxAge         int
@@ -138,7 +137,6 @@ func GetConfig(args []string) (Config, error) {
 	return Config{
 		ServerHostname:        k.String("SERVER_HOSTNAME"),
 		ServerPort:            k.Int("SERVER_PORT"),
-		Http2:                 k.Bool("HTTP2"),
 		MaxIdleWsgwConns:      maxIdleWsgwConns,
 		LoadBalancerAddress:   k.String("LOAD_BALANCER_ADDRESS"),
 		PasswordCredentials:   pwdcreds, // parsed from PASSWORD_CREDENTIALS

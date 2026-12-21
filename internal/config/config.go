@@ -12,12 +12,11 @@ import (
 )
 
 type Config struct {
-	ServerHost           string
-	ServerPort           int
-	Http2                bool
-	AppBaseUrl           string
-	MaxIdleAppConns      int
-	AckNewConnWithConnId bool
+	ServerHost            string
+	ServerPort            int
+	AppBaseUrl            string
+	MaxIdleAppConns       int
+	AckNewConnWithConnId  bool
 	LoadBalancerAddress   string // TODO: remove this
 	OtlpEndpoint          string
 	OtlpServiceNamespace  string
@@ -50,7 +49,6 @@ func GetConfig(args []string) Config {
 	return Config{
 		ServerHost:            k.String("SERVER_HOST"),
 		ServerPort:            k.Int("SERVER_PORT"),
-		Http2:                 k.Bool("HTTP2"),
 		AppBaseUrl:            k.String("APP_BASE_URL"),
 		MaxIdleAppConns:       positiveInt(k, "MAX_IDLE_APP_CONNS", DefaultMaxIdleAppConns),
 		AckNewConnWithConnId:  k.Bool("ACK_NEW_CONN_WITH_CONN_ID"),

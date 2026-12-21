@@ -2,11 +2,9 @@ package wsgw
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -19,7 +17,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/rs/zerolog"
 	"go.opentelemetry.io/otel"
-	"golang.org/x/net/http2"
 )
 
 // TODO: make this configurable?
@@ -68,37 +65,26 @@ var httpClient http.Client = http.Client{
 	Timeout: appRequestTimeout,
 }
 
-// configureAppHTTPClient sets up the client for the calls to the backend. Over HTTP/1.1 it keeps up to
-// maxIdleConns idle connections for reuse, and reports the pool's metrics as wsgw.app.*.
-func configureAppHTTPClient(http2Enabled bool, maxIdleConns int) {
-	if !http2Enabled {
-		client, err := httppool.NewClient(httppool.Options{
-			MaxIdleConns: maxIdleConns,
-			Timeout:      appRequestTimeout,
-			MetricPrefix: "wsgw.app",
-			OtelScope:    config.OtelScope,
-		})
-		if err != nil {
-			panic(fmt.Sprintf("failed to create the HTTP client for the backend: %v", err))
-		}
-		httpClient = *client
-		return
+// configureAppHTTPClient sets up the client for the calls to the backend. It keeps up to maxIdleConns idle HTTP/1.1
+// connections for reuse, and reports the pool's metrics as wsgw.app.*.
+func configureAppHTTPClient(maxIdleConns int) {
+	client, err := httppool.NewClient(httppool.Options{
+		MaxIdleConns: maxIdleConns,
+		Timeout:      appRequestTimeout,
+		MetricPrefix: "wsgw.app",
+		OtelScope:    config.OtelScope,
+	})
+	if err != nil {
+		panic(fmt.Sprintf("failed to create the HTTP client for the backend: %v", err))
 	}
-	httpClient.Transport = &http2.Transport{
-		AllowHTTP: true,
-		DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
-			return (&net.Dialer{
-				Timeout:   30 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext(ctx, network, addr)
-		},
-	}
+	httpClient = *client
 }
 
-// stripWSUpgradeHeaders clones the client's headers and removes the HTTP/1.1
-// hop-by-hop WS upgrade headers, so the resulting set is safe to relay to the
-// backend over HTTP/2 (which forbids them per RFC 7540 §8.1.2.2). The actual
-// WS upgrade happens between the client and wsgw, not on the wsgw→backend leg.
+// stripWSUpgradeHeaders clones the client's headers and removes the hop-by-hop
+// WS upgrade headers, so that they aren't relayed to the backend: the WS upgrade
+// happens between the client and wsgw, not on the wsgw→backend leg, and a
+// backend reached over HTTPS may negotiate HTTP/2, which forbids them
+// (RFC 9113 §8.2.2).
 func stripWSUpgradeHeaders(h http.Header) http.Header {
 	cleaned := h.Clone()
 	for _, name := range []string{"Upgrade", "Connection", "Sec-Websocket-Key", "Sec-Websocket-Version", "Sec-Websocket-Extensions", "Sec-Websocket-Protocol"} {

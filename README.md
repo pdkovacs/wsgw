@@ -84,7 +84,6 @@ All configuration is via environment variables, prefixed `WSGW_`.
 | `WSGW_SERVER_HOST` | `""` (all interfaces) | Bind address. |
 | `WSGW_SERVER_PORT` | — | Listening port. **Required.** |
 | `WSGW_APP_BASE_URL` | — | Base URL of the backend (e.g. `http://app:8080`). **Required.** |
-| `WSGW_HTTP2` | `false` | Enable H2C between wsgw and the backend. |
 | `WSGW_MAX_IDLE_APP_CONNS` | `1024` | Idle HTTP/1.1 connections to the backend kept for reuse, per wsgw instance. See [Tuning](#tuning). |
 | `WSGW_ACK_NEW_CONN_WITH_CONN_ID` | `false` | Return the connection ID as the `X-WSGW-CONNECTION-ID` header on the `GET /connect` response. |
 | `WSGW_LOAD_BALANCER_ADDRESS` | `""` | Allowed `Origin` for the WS handshake. *Slated for removal.* |
