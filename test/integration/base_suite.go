@@ -3,6 +3,8 @@ package integration
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"sync"
@@ -61,6 +63,7 @@ func (s *baseTestSuite) SetupSuite() {
 		ServerPort:           0,
 		AppBaseUrl:           fmt.Sprintf("http://%s", s.mockApp.GetAppAddress()),
 		MaxIdleAppConns:      config.DefaultMaxIdleAppConns,
+		MaxPushBytes:         config.DefaultMaxPushBytes,
 		AckNewConnWithConnId: true,
 		LoadBalancerAddress:  "",
 	}
@@ -114,4 +117,20 @@ func (s *baseTestSuite) assertArguments(call *mock.Call, objects ...interface{})
 
 func toWsMessage(content string) mockapp.MessageJSON {
 	return mockapp.MessageJSON{"message": content}
+}
+
+// postToGateway POSTs body to the gateway's path, as the app would, and returns the response with its body read and
+// closed. A body whose length the HTTP client can't tell in advance is sent in chunks, without Content-Length.
+func (s *baseTestSuite) postToGateway(ctx context.Context, path string, body io.Reader) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("http://%s%s", s.wsgwerver, path), body)
+	if err != nil {
+		return nil, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = io.Copy(io.Discard, response.Body)
+	response.Body.Close()
+	return response, nil
 }

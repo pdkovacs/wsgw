@@ -10,11 +10,11 @@ It's a small, focused service for low- to medium-workload deployments that want 
 Client                  wsgw                              Backend
   |                      |                                   |
   |--- GET /connect ---->|--- GET /ws/connect/{id} -------->|
-  |                      |<------------ 200 OK --------------|
+  |                      |<------------ 2xx -----------------|
   |<-- 101 + header id --|                                   |
   |                      |                                   |
   |---- WS frame ------->|--- POST /ws/message/{id} ------->|
-  |                      |<------------ 200 OK --------------|
+  |                      |<------------ 2xx -----------------|
   |                      |                                   |
   |                      |<-- POST /message/{id} ------------|
   |<--- WS frame --------|------------- 204 ----------------->|
@@ -24,10 +24,10 @@ Client                  wsgw                              Backend
 
 1. Client opens a WebSocket: `GET /connect`.
 2. wsgw generates a connection ID and forwards the request as a regular HTTP `GET` to the backend's `/ws/connect/{id}` for authentication.
-3. Backend returns `200` → wsgw upgrades the HTTP connection to a WebSocket and (optionally) returns the assigned connection ID in a response header.
+3. Backend returns a `2xx` → wsgw upgrades the HTTP connection to a WebSocket and (optionally) returns the assigned connection ID in a response header.
 4. **Client → backend:** wsgw forwards each WS frame to the backend as `POST /ws/message/{id}`.
 5. **Backend → client:** backend `POST`s to wsgw's `/message/{id}`; wsgw forwards the body over the WebSocket.
-6. Either side closes the WS → wsgw notifies the backend via `POST /ws/disconnected/{id}` (best-effort).
+6. The client closes the WS, or the backend asks wsgw to with `POST /disconnect/{id}` → wsgw notifies the backend via `POST /ws/disconnected/{id}` (best-effort).
 
 ## Quick start
 
@@ -54,8 +54,9 @@ A working backend implementation suitable for poking at locally lives in [`test/
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET`  | `/connect` | Client opens a WebSocket. Returns `101` on success, `401` if the backend rejects auth, `500` otherwise. The `X-WSGW-CONNECTION-ID` response header carries the connect-ack (see below) when `WSGW_ACK_NEW_CONN_WITH_CONN_ID=true`. |
-| `POST` | `/message/{connectionId}` | Backend sends a message to a specific client. Body is opaque (delivered to the WebSocket as-is). Returns `204` on success, `404` if the connection is unknown, `503` if the per-connection buffer is saturated, `400`/`500` on input/internal errors. |
+| `GET`  | `/connect` | Client opens a WebSocket. Returns `101` on success, `401` if the backend rejects auth, `502` if the backend can't be reached or answers anything else, `500` on internal errors. The `X-WSGW-CONNECTION-ID` response header carries the connect-ack (see below) when `WSGW_ACK_NEW_CONN_WITH_CONN_ID=true`. |
+| `POST` | `/message/{connectionId}` | Backend sends a message to a specific client. Body is opaque (delivered to the WebSocket as-is). Returns `204` once the message is queued for the client, `404` if the connection is unknown, `413` if the body is larger than `WSGW_MAX_PUSH_BYTES`, `503` with `Retry-After` if the connection's queue is full, `400`/`500` on input/internal errors. |
+| `POST` | `/disconnect/{connectionId}` | Backend closes a client's connection. The WebSocket is closed normally, and the backend then gets `POST /ws/disconnected/{id}` as when the client closes it. Returns `204`, also when the connection doesn't exist. |
 | `GET`  | `/app-info` | Build/version info. |
 
 ### Expected from the backend
@@ -64,9 +65,9 @@ The backend must serve three endpoints under whatever base URL is configured via
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET`  | `/ws/connect/{connectionId}` | Authenticate a new connection. Return `200` to accept, `401` to reject, anything else is treated as an internal error. The original client headers (including `Authorization`) are passed through. |
-| `POST` | `/ws/message/{connectionId}` | Receive a frame the client sent. Return `200` to acknowledge; a non-`200` response causes wsgw to forward the response body back to the client over the WebSocket. |
-| `POST` | `/ws/disconnected/{connectionId}` | Notification that a client disconnected. Best-effort: wsgw does not retry, and the response status is logged but not acted on. |
+| `GET`  | `/ws/connect/{connectionId}` | Authenticate a new connection. Return any `2xx` to accept, `401` to reject. Anything else makes wsgw answer the client with `502`. The original client headers (including `Authorization`) are passed through. |
+| `POST` | `/ws/message/{connectionId}` | Receive a frame the client sent. Return any `2xx` to acknowledge; anything else makes wsgw send an error text back to the client over the WebSocket. |
+| `POST` | `/ws/disconnected/{connectionId}` | Notification that a client disconnected. Best-effort: wsgw does not retry, and a status other than `2xx` is logged but not acted on. |
 
 ### Headers and protocol notes
 
@@ -85,6 +86,7 @@ All configuration is via environment variables, prefixed `WSGW_`.
 | `WSGW_SERVER_PORT` | — | Listening port. **Required.** |
 | `WSGW_APP_BASE_URL` | — | Base URL of the backend (e.g. `http://app:8080`). **Required.** |
 | `WSGW_MAX_IDLE_APP_CONNS` | `1024` | Idle HTTP/1.1 connections to the backend kept for reuse, per wsgw instance. See [Tuning](#tuning). |
+| `WSGW_MAX_PUSH_BYTES` | `262144` (256 KiB) | Largest body accepted on `POST /message/{id}`. A larger one is refused with `413`. |
 | `WSGW_ACK_NEW_CONN_WITH_CONN_ID` | `false` | Return the connection ID as the `X-WSGW-CONNECTION-ID` header on the `GET /connect` response. |
 | `WSGW_LOAD_BALANCER_ADDRESS` | `""` | Allowed `Origin` for the WS handshake. *Slated for removal.* |
 | `WSGW_OTLP_ENDPOINT` | `""` | OTLP/HTTP exporter endpoint for traces & metrics. Empty disables OTel export. |
@@ -129,7 +131,7 @@ The pushes (`POST /message/{connectionId}`) are usually the busiest direction, a
 
 ### A fixed limit worth watching
 
-`wsgw_push_attempts_total{outcome="overload"}` counts the pushes that got a `503` because the connection's queue of 1024 messages was full. No setting changes this: the client, or its network, doesn't keep up with what the backend sends it.
+`wsgw_push_attempts_total{outcome="overload"}` counts the pushes that got a `503` (with `Retry-After: 1`) because the connection's queue of 1024 messages was full. No setting changes this: the client, or its network, doesn't keep up with what the backend sends it.
 
 ## Observability
 

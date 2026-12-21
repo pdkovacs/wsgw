@@ -23,7 +23,12 @@ type connection struct {
 	connClosed chan websocket.CloseError
 	readErr    chan error
 	closeSlow  func()
-	id         ConnectionID
+	// closeRequested is closed when the app asks for the connection to be closed (POST /disconnect/{id}).
+	closeRequested chan struct{}
+	closeOnce      sync.Once
+	// done is closed when the connection's message loop has ended, so that the reader doesn't block on it.
+	done chan struct{}
+	id   ConnectionID
 	// publishLimiter controls the rate limit applied to the publish endpoint.
 	//
 	// Defaults to one publish every 100ms with a burst of 8.
@@ -32,16 +37,23 @@ type connection struct {
 
 func newConnection(connId ConnectionID, wsIo wsIO, messageBufferSize int) *connection {
 	return &connection{
-		id:         connId,
-		fromClient: make(chan string),
-		fromApp:    make(chan string, messageBufferSize),
-		connClosed: make(chan websocket.CloseError),
-		readErr:    make(chan error, 1),
+		id:             connId,
+		fromClient:     make(chan string),
+		fromApp:        make(chan string, messageBufferSize),
+		connClosed:     make(chan websocket.CloseError, 1),
+		readErr:        make(chan error, 1),
+		closeRequested: make(chan struct{}),
+		done:           make(chan struct{}),
 		closeSlow: func() {
 			wsIo.Close()
 		},
 		publishLimiter: rate.NewLimiter(rate.Every(time.Millisecond*100), 8),
 	}
+}
+
+// requestClose makes the connection's message loop end, which closes the WebSocket normally and notifies the app.
+func (conn *connection) requestClose() {
+	conn.closeOnce.Do(func() { close(conn.closeRequested) })
 }
 
 type wsMetrics struct {
@@ -105,6 +117,7 @@ func (wsconns *wsConnections) processMessages(
 	wsconns.metrics.activeConnections.Add(ctx, 1)
 	logger.Debug().Msg("connection added")
 	defer func() {
+		close(conn.done)
 		wsconns.deleteConnection(conn)
 		wsconns.metrics.activeConnections.Add(ctx, -1)
 		logger.Debug().Msg("connection removed")
@@ -130,7 +143,11 @@ func (wsconns *wsConnections) processMessages(
 				conn.readErr <- errRead
 				return
 			}
-			conn.fromClient <- msgRead
+			select {
+			case conn.fromClient <- msgRead:
+			case <-conn.done:
+				return
+			}
 		}
 	}()
 
@@ -162,6 +179,9 @@ func (wsconns *wsConnections) processMessages(
 			}
 			logger.Error().Err(closeError).Msg("select: socket closed abnormaly")
 			return fmt.Errorf("select: socket closed abnormaly: %w", closeError)
+		case <-conn.closeRequested:
+			logger.Debug().Msg("select: the app asked to close the connection")
+			return nil
 		case err := <-conn.readErr:
 			logger.Debug().Err(err).Msg("select: read error, closing")
 			return err
@@ -202,8 +222,18 @@ func (wsconns *wsConnections) push(ctx context.Context, msg string, connId Conne
 		return nil
 	default:
 		wsconns.metrics.pushes.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", "overload")))
-		return loadmanagement.OverloadError{Reason: "fromApp channel full"}
+		return loadmanagement.OverloadError{RetryAfter: time.Second, Reason: "fromApp channel full"}
 	}
+}
+
+// disconnect closes the connection on the app's request. It reports whether the connection was found.
+func (wsconns *wsConnections) disconnect(connId ConnectionID) bool {
+	conn, err := wsconns.getConnection(connId)
+	if err != nil {
+		return false
+	}
+	conn.requestClose()
+	return true
 }
 
 func (wsconns *wsConnections) getConnection(connId ConnectionID) (*connection, error) {

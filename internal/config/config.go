@@ -16,6 +16,7 @@ type Config struct {
 	ServerPort            int
 	AppBaseUrl            string
 	MaxIdleAppConns       int
+	MaxPushBytes          int
 	AckNewConnWithConnId  bool
 	LoadBalancerAddress   string // TODO: remove this
 	OtlpEndpoint          string
@@ -28,6 +29,9 @@ type Config struct {
 const envNamePrefix = "WSGW_"
 
 const DefaultMaxIdleAppConns = 1024
+
+// DefaultMaxPushBytes is the largest push the gateway accepts by default, as in wsgw-jakarta.
+const DefaultMaxPushBytes = 256 * 1024
 
 func GetConfig(args []string) Config {
 	var k = koanf.New(".")
@@ -51,6 +55,7 @@ func GetConfig(args []string) Config {
 		ServerPort:            k.Int("SERVER_PORT"),
 		AppBaseUrl:            k.String("APP_BASE_URL"),
 		MaxIdleAppConns:       positiveInt(k, "MAX_IDLE_APP_CONNS", DefaultMaxIdleAppConns),
+		MaxPushBytes:          positiveInt(k, "MAX_PUSH_BYTES", DefaultMaxPushBytes),
 		AckNewConnWithConnId:  k.Bool("ACK_NEW_CONN_WITH_CONN_ID"),
 		LoadBalancerAddress:   k.String("LOAD_BALANCER_ADDRESS"),
 		OtlpEndpoint:          k.String("OTLP_ENDPOINT"),

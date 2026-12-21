@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,20 @@ import (
 )
 
 const BadCredential = "bad-credential"
+
+// NoContentCredential makes the app answer 204 instead of 200 to every request of the connection's client.
+const NoContentCredential = "no-content"
+
+// RefusingCredential makes the app refuse the connection with 503, which is neither a success nor a 401.
+const RefusingCredential = "refusing"
+
+// successStatus is the status the app answers a request with, when it succeeds.
+func successStatus(g *gin.Context) int {
+	if g.GetHeader("Authorization") == NoContentCredential {
+		return http.StatusNoContent
+	}
+	return http.StatusOK
+}
 
 const (
 	MockMethodConnect         = "connect"
@@ -47,7 +62,30 @@ type MessageJSON map[string]string
 
 type MyMock struct {
 	disconnectNotification chan struct{}
+	// callsMux guards Calls, which mock.Mock appends to under a lock of its own that GetCalls can't take.
+	callsMux sync.Mutex
 	mock.Mock
+}
+
+// called records a call, like mock.Mock.Called, so that GetCalls can read the calls while the app takes more.
+func (m *MyMock) called(arguments ...any) {
+	m.callsMux.Lock()
+	defer m.callsMux.Unlock()
+	m.MethodCalled(callerMethodName(), arguments...)
+}
+
+// callerMethodName is the name of the MyMock method that calls called, as mock.Mock.Called would find it.
+func callerMethodName() string {
+	pc, _, _, _ := runtime.Caller(2)
+	name := runtime.FuncForPC(pc).Name()
+	return name[strings.LastIndex(name, ".")+1:]
+}
+
+// calls returns a copy of the calls recorded so far.
+func (m *MyMock) calls() []mock.Call {
+	m.callsMux.Lock()
+	defer m.callsMux.Unlock()
+	return append([]mock.Call(nil), m.Calls...)
 }
 
 func newClientPeer() *MyMock {
@@ -57,16 +95,16 @@ func newClientPeer() *MyMock {
 }
 
 func (m *MyMock) connect() {
-	m.Called()
+	m.called()
 }
 
 func (m *MyMock) disconnected() {
-	m.Called()
+	m.called()
 	m.disconnectNotification <- struct{}{}
 }
 
 func (m *MyMock) messageReceived(msg MessageJSON) {
-	m.Called(msg)
+	m.called(msg)
 }
 
 type mockApplication struct {
@@ -152,6 +190,10 @@ func (m *mockApplication) createMockAppRequestHandler() (http.Handler, error) {
 			_ = g.AbortWithError(401, errors.New("bad credentials in Authorization header"))
 			return
 		}
+		if cred[0] == RefusingCredential {
+			g.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
 	})
 
 	ws := authorizedGroup.Group("/ws")
@@ -168,14 +210,14 @@ func (m *mockApplication) createMockAppRequestHandler() (http.Handler, error) {
 				logger.Info().Str(wsgw.ConnectionIDKey, connId).Msg("No mock for connection yet, creating...")
 				m.connMocks[connId] = newClientPeer()
 				m.connMocksMux.Unlock()
-				g.Status(http.StatusOK)
+				g.Status(successStatus(g))
 				return
 			}
 			m.connMocksMux.Unlock()
 			mockConn.connect()
 		}
 
-		g.Status(http.StatusOK)
+		g.Status(successStatus(g))
 	})
 
 	ws.POST(fmt.Sprintf("%s/:%s", wsgw.DisonnectedPath, connIdParam), func(g *gin.Context) {
@@ -193,6 +235,7 @@ func (m *mockApplication) createMockAppRequestHandler() (http.Handler, error) {
 			}
 			mockConn.disconnected()
 		}
+		g.Status(successStatus(g))
 	})
 
 	ws.POST(fmt.Sprintf("%s/:%s", wsgw.MessagePath, connIdParam), func(g *gin.Context) {
@@ -218,6 +261,7 @@ func (m *mockApplication) createMockAppRequestHandler() (http.Handler, error) {
 			}
 			mockConn.messageReceived(parseMessageJSON(bodyAsBytes))
 		}
+		g.Status(successStatus(g))
 	})
 
 	return rootEngine, nil
@@ -250,7 +294,7 @@ func (m *mockApplication) GetCalls(connId wsgw.ConnectionID) []mock.Call {
 	if _, ok := m.connMocks[string(connId)]; !ok {
 		return []mock.Call{}
 	}
-	return m.connMocks[string(connId)].Calls
+	return m.connMocks[string(connId)].calls()
 }
 
 func (s *mockApplication) SendToClient(ctx context.Context, connId wsgw.ConnectionID, message MessageJSON) error {

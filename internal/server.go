@@ -23,6 +23,7 @@ const (
 	ConnectPath     EndpointPath = "/connect"
 	DisonnectedPath EndpointPath = "/disconnected"
 	MessagePath     EndpointPath = "/message"
+	DisconnectPath  EndpointPath = "/disconnect"
 )
 
 type Server struct {
@@ -136,7 +137,12 @@ func createWsgwRequestHandler(configuration config.Config, createConnectionId fu
 
 	rootEngine.POST(
 		fmt.Sprintf("/message/:%s", connIdPathParamName),
-		pushHandler(wsConns),
+		pushHandler(wsConns, configuration.MaxPushBytes),
+	)
+
+	rootEngine.POST(
+		fmt.Sprintf("%s/:%s", DisconnectPath, connIdPathParamName),
+		disconnectHandler(wsConns),
 	)
 
 	return rootEngine

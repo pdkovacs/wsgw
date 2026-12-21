@@ -3,10 +3,14 @@ package integration
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 	wsgw "wsgw/internal"
+	"wsgw/internal/config"
 	"wsgw/pkgs/logging"
 	"wsgw/test/mockapp"
 
@@ -239,4 +243,70 @@ func generateMessages(nr int) map[string]struct{} {
 		messages[msg] = struct{}{}
 	}
 	return messages
+}
+
+// A push of WSGW_MAX_PUSH_BYTES is delivered whole, whether the app announces its length or sends it in chunks.
+func (s *sendMessageTestSuite) TestPushAtTheSizeLimit() {
+	for _, lengthAnnounced := range []bool{true, false} {
+		s.Run(fmt.Sprintf("lengthAnnounced=%v", lengthAnnounced), func() {
+			ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
+			defer cancel()
+
+			s.connIdGenerator = func() wsgw.ConnectionID {
+				return wsgw.CreateID(ctx)
+			}
+
+			msgFromAppChan := make(chan string, 1)
+			client := NewClient(s.wsgwerver, msgFromAppChan)
+			_, err := client.connect(ctx)
+			s.Require().NoError(err)
+			client.wsConn.SetReadLimit(int64(config.DefaultMaxPushBytes))
+			s.mockApp.On(mockapp.MockMethodDisconnected, client.connectionId)
+
+			message := strings.Repeat("a", config.DefaultMaxPushBytes)
+			response, err := s.postToGateway(ctx, fmt.Sprintf("%s/%s", wsgw.MessagePath, client.connectionId), pushBody(message, lengthAnnounced))
+			s.Require().NoError(err)
+			s.Equal(http.StatusNoContent, response.StatusCode)
+			s.Equal(message, <-msgFromAppChan)
+
+			_ = client.disconnect(ctx)
+			<-s.mockApp.OnDisconnect(client.connectionId)
+		})
+	}
+}
+
+// A push one byte above WSGW_MAX_PUSH_BYTES is refused with 413, whether the app announces its length or sends it in
+// chunks.
+func (s *sendMessageTestSuite) TestPushAboveTheSizeLimit() {
+	for _, lengthAnnounced := range []bool{true, false} {
+		s.Run(fmt.Sprintf("lengthAnnounced=%v", lengthAnnounced), func() {
+			ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
+			defer cancel()
+
+			s.connIdGenerator = func() wsgw.ConnectionID {
+				return wsgw.CreateID(ctx)
+			}
+
+			client := NewClient(s.wsgwerver, nil)
+			_, err := client.connect(ctx)
+			s.Require().NoError(err)
+			s.mockApp.On(mockapp.MockMethodDisconnected, client.connectionId)
+
+			message := strings.Repeat("a", config.DefaultMaxPushBytes+1)
+			response, err := s.postToGateway(ctx, fmt.Sprintf("%s/%s", wsgw.MessagePath, client.connectionId), pushBody(message, lengthAnnounced))
+			s.Require().NoError(err)
+			s.Equal(http.StatusRequestEntityTooLarge, response.StatusCode)
+
+			_ = client.disconnect(ctx)
+			<-s.mockApp.OnDisconnect(client.connectionId)
+		})
+	}
+}
+
+// pushBody returns the message as a request body. Without its length announced, the HTTP client sends it in chunks.
+func pushBody(message string, lengthAnnounced bool) io.Reader {
+	if lengthAnnounced {
+		return strings.NewReader(message)
+	}
+	return io.MultiReader(strings.NewReader(message))
 }

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"wsgw/internal/config"
@@ -99,8 +101,15 @@ type appConnection struct {
 }
 
 var errAppConnInternal = errors.New("internalError")
+var errAppUnreachable = errors.New("appUnreachable")
 var errAppConnAuthn = errors.New("authnError")
 var errAppConnAccepting = errors.New("appError")
+
+// isSuccess tells whether the app's answer means success: any 2xx does, so that the app can answer 204 when it has
+// nothing to return, or 200, as it likes.
+func isSuccess(statusCode int) bool {
+	return statusCode >= 200 && statusCode < 300
+}
 
 // Relays the connection request to the backend's `GET /ws/connect/{connectionId}` endpoint.
 func handleClientConnecting(requestCtx context.Context, r *http.Request, createConnectionId func(ctx context.Context) ConnectionID, appUrls applicationURLs) (*appConnection, error) {
@@ -119,7 +128,7 @@ func handleClientConnecting(requestCtx context.Context, r *http.Request, createC
 		return nil, errAppConnAuthn
 	}
 
-	if response.StatusCode != 200 {
+	if !isSuccess(response.StatusCode) {
 		logger.Info().Msgf("Received status code %d", response.StatusCode)
 		return nil, errAppConnAccepting
 	}
@@ -149,7 +158,7 @@ func sendRequestToApp(requestCtx context.Context, method string, urlPath string,
 	response, requestErr := httpClient.Do(request)
 	if requestErr != nil {
 		logger.Error().Err(requestErr).Msgf("failed to send request")
-		return nil, nil, errAppConnInternal
+		return nil, nil, errAppUnreachable
 	}
 	defer cleanupResponse(response)
 	return response, nil, nil
@@ -177,7 +186,7 @@ func handleClientDisconnected(ctx context.Context, appUrls applicationURLs, conn
 	}
 	defer cleanupResponse(response)
 
-	if response.StatusCode != 200 {
+	if !isSuccess(response.StatusCode) {
 		logger.Info().Msgf("Received status code %d", response.StatusCode)
 		return
 	}
@@ -197,7 +206,7 @@ func handleClientMessage(g *gin.Context, appConn *appConnection, messageUrl stri
 		}
 		defer cleanupResponse(response)
 
-		if response.StatusCode != 200 {
+		if !isSuccess(response.StatusCode) {
 			logger.Info().Msgf("Received status code %d", response.StatusCode)
 			return fmt.Errorf("probelm while sending message to application")
 		}
@@ -225,11 +234,12 @@ func connectHandler(
 
 		if clientConnectErr != nil {
 			switch clientConnectErr {
-			case errAppConnAccepting:
-			case errAppConnInternal:
-				g.AbortWithStatus(http.StatusInternalServerError)
+			case errAppConnAccepting, errAppUnreachable:
+				g.AbortWithStatus(http.StatusBadGateway)
 			case errAppConnAuthn:
 				g.AbortWithStatus(http.StatusUnauthorized)
+			default:
+				g.AbortWithStatus(http.StatusInternalServerError)
 			}
 			return
 		}
@@ -282,7 +292,7 @@ func connectHandler(
 	}
 }
 
-func pushHandler(ws *wsConnections) gin.HandlerFunc {
+func pushHandler(ws *wsConnections, maxPushBytes int) gin.HandlerFunc {
 	return func(g *gin.Context) {
 		logger := zerolog.Ctx(g.Request.Context()).With().Logger()
 		logger.Debug().Msg("BEGIN")
@@ -304,9 +314,21 @@ func pushHandler(ws *wsConnections) gin.HandlerFunc {
 			return
 		}
 
+		if g.Request.ContentLength > int64(maxPushBytes) {
+			logger.Warn().Int64("contentLength", g.Request.ContentLength).Msgf("Refused a push of more than %d bytes", maxPushBytes)
+			g.AbortWithStatus(http.StatusRequestEntityTooLarge)
+			return
+		}
+
 		logger.Debug().Msg("waiting for input on wsconn...")
-		requestBody, errReadRequest := io.ReadAll(g.Request.Body)
+		requestBody, errReadRequest := io.ReadAll(http.MaxBytesReader(g.Writer, g.Request.Body, int64(maxPushBytes)))
 		g.Request.Body.Close()
+		var tooLarge *http.MaxBytesError
+		if errors.As(errReadRequest, &tooLarge) {
+			logger.Warn().Msgf("Refused a push of more than %d bytes", maxPushBytes)
+			g.AbortWithStatus(http.StatusRequestEntityTooLarge)
+			return
+		}
 		if errReadRequest != nil {
 			logger.Error().Err(errReadRequest).Msgf("failed to read request body %T", g.Request.Body)
 			g.JSON(http.StatusInternalServerError, nil)
@@ -319,9 +341,10 @@ func pushHandler(ws *wsConnections) gin.HandlerFunc {
 		span.AddEvent("pushing")
 
 		errPush := ws.push(requestContext, bodyAsString, ConnectionID(connectionIdStr))
-		var oload *loadmanagement.OverloadError
+		var oload loadmanagement.OverloadError
 		if errors.As(errPush, &oload) {
 			logger.Error().Err(errPush).Str("connectionIdStr", connectionIdStr).Msgf("failed to push to connection")
+			g.Header("Retry-After", retryAfterSeconds(oload.RetryAfter))
 			g.AbortWithStatus(http.StatusServiceUnavailable)
 			return
 		}
@@ -341,6 +364,35 @@ func pushHandler(ws *wsConnections) gin.HandlerFunc {
 		g.Status(http.StatusNoContent)
 
 		logger.Debug().Msg("END")
+	}
+}
+
+// retryAfterSeconds formats a Retry-After value: whole seconds, rounded up, and at least 1.
+func retryAfterSeconds(d time.Duration) string {
+	return strconv.Itoa(max(1, int(math.Ceil(d.Seconds()))))
+}
+
+// disconnectHandler closes a connection on the app's request. The WebSocket is closed normally, and the app is notified
+// at POST /ws/disconnected/{connectionId}, as when the client closes it. The answer is 204 whether the connection was
+// found or not: either way, it doesn't exist any more, or won't for long.
+func disconnectHandler(ws *wsConnections) gin.HandlerFunc {
+	return func(g *gin.Context) {
+		connectionIdStr := g.Param(connIdPathParamName)
+		logger := zerolog.Ctx(g.Request.Context()).With().Str(ConnectionIDKey, connectionIdStr).Logger()
+
+		if connectionIdStr == "" {
+			logger.Info().Msgf("Missing path param: %s", connIdPathParamName)
+			g.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+
+		if ws.disconnect(ConnectionID(connectionIdStr)) {
+			logger.Debug().Msg("closing the connection on the app's request")
+		} else {
+			logger.Info().Msg("the app asked to close a connection that doesn't exist")
+		}
+
+		g.Status(http.StatusNoContent)
 	}
 }
 
