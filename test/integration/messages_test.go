@@ -42,7 +42,7 @@ func (s *sendMessageTestSuite) TestSendAMessageToApp() {
 		return wsgw.CreateID(ctx)
 	}
 
-	client := NewClient(s.wsgwerver, nil)
+	client := NewClient(s.wsgwServerName, nil)
 	_, err := client.connect(ctx)
 	s.NoError(err)
 
@@ -82,7 +82,7 @@ func (s *sendMessageTestSuite) TestReceiveAMessageFromApp() {
 
 	msgFromAppChan := make(chan string)
 
-	client := NewClient(s.wsgwerver, msgFromAppChan)
+	client := NewClient(s.wsgwServerName, msgFromAppChan)
 	_, err := client.connect(ctx)
 	s.NoError(err)
 
@@ -112,7 +112,7 @@ func (s *sendMessageTestSuite) TestReceiveAMessageFromApp() {
 func (s *sendMessageTestSuite) testSendReceiveMessagesFromApp(ctx context.Context, logger zerolog.Logger, nrOneWayMessages int) {
 	msgFromAppChan := make(chan string, nrOneWayMessages)
 
-	client := NewClient(s.wsgwerver, msgFromAppChan)
+	client := NewClient(s.wsgwServerName, msgFromAppChan)
 	_, err := client.connect(ctx)
 	s.NoError(err)
 
@@ -257,7 +257,7 @@ func (s *sendMessageTestSuite) TestPushAtTheSizeLimit() {
 			}
 
 			msgFromAppChan := make(chan string, 1)
-			client := NewClient(s.wsgwerver, msgFromAppChan)
+			client := NewClient(s.wsgwServerName, msgFromAppChan)
 			_, err := client.connect(ctx)
 			s.Require().NoError(err)
 			client.wsConn.SetReadLimit(int64(config.DefaultMaxPushBytes))
@@ -287,7 +287,7 @@ func (s *sendMessageTestSuite) TestPushAboveTheSizeLimit() {
 				return wsgw.CreateID(ctx)
 			}
 
-			client := NewClient(s.wsgwerver, nil)
+			client := NewClient(s.wsgwServerName, nil)
 			_, err := client.connect(ctx)
 			s.Require().NoError(err)
 			s.mockApp.On(mockapp.MockMethodDisconnected, client.connectionId)
