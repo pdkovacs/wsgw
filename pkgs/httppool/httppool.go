@@ -41,7 +41,9 @@ type Options struct {
 // Metrics, after MetricPrefix:
 //   - connections.opened: connections opened.
 //   - connections.open: connections open now, in use or idle.
-//   - requests: requests sent, by "reused" (whether an idle connection was reused) and "outcome" ("ok" or "error").
+//   - requests: requests sent, by "reused" (whether the connection came from the pool) and "outcome" ("ok" or
+//     "error"). A connection that another request dialed, but didn't need, goes to the pool before its first request:
+//     connections.opened, not reused="false", counts the requests that needed a new connection.
 //   - peak_in_flight_requests: the most requests in progress at once since the last export. A request is in progress
 //     until its connection goes back to the pool: when the response arrives if it has no body, as a 204 does, and
 //     otherwise when the body is closed.
@@ -101,7 +103,7 @@ func newMetrics(opts Options) (*metrics, error) {
 	m.open, errs[1] = meter.Int64UpDownCounter(name("connections.open"),
 		metric.WithDescription("HTTP connections open, in use or idle"), metric.WithUnit("{connection}"))
 	m.requests, errs[2] = meter.Int64Counter(name("requests"),
-		metric.WithDescription("HTTP requests sent, by whether they reused an idle connection, and by outcome"),
+		metric.WithDescription("HTTP requests sent, by whether their connection came from the pool, and by outcome"),
 		metric.WithUnit("{request}"))
 	_, errs[3] = meter.Int64ObservableGauge(name("peak_in_flight_requests"),
 		metric.WithDescription("The most HTTP requests in progress at once since the last export"),

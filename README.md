@@ -108,18 +108,18 @@ The metrics:
 
 - `wsgw_app_peak_in_flight_requests`: the most calls in progress at once since the previous export. This is how many connections the pool needs.
 - `wsgw_app_connections_opened_total` and `wsgw_app_connections_open`: connections opened, and open now (in use or idle).
-- `wsgw_app_requests_total`: calls, by `reused` (`true` if the call found an idle connection) and `outcome` (`ok` or `error`).
+- `wsgw_app_requests_total`: calls, by `reused` (`true` if the call took its connection from the pool) and `outcome` (`ok` or `error`). A connection in the pool hasn't necessarily carried a call before: when a call waiting for a new connection gets one that another call has just returned, Go puts the new one in the pool. So `reused="false"` counts fewer calls than there are new connections. To know how many calls needed a new connection, use `wsgw_app_connections_opened_total`.
 
 What they tell:
 
-- **The pool is too small** if the peak exceeds the setting, and connections keep being opened while the load is steady. Raise the setting to at least the highest peak:
+- **The pool is too small** if the peak exceeds the setting, and connections keep being opened while the load is steady. `wsgw_app_connections_open` then stays at about the setting, far below the peak. Raise the setting to at least the highest peak:
 
   ```
   max_over_time(wsgw_app_peak_in_flight_requests[1d])
-  sum(rate(wsgw_app_requests_total{reused="false"}[5m])) / sum(rate(wsgw_app_requests_total[5m]))
+  sum(rate(wsgw_app_connections_opened_total[5m])) / sum(rate(wsgw_app_requests_total[5m]))
   ```
 
-  To see the sockets in TIME_WAIT: `kubectl exec deploy/wsgw -- cat /proc/net/sockstat`, the number after `tw` on the `TCP:` line.
+  The second query is the share of calls that needed a new connection. To see the sockets in TIME_WAIT: `kubectl exec deploy/wsgw -- cat /proc/net/sockstat`, the number after `tw` on the `TCP:` line. Compare it with the connections opened in the last minute, not with zero: each connection that the pool closes after 60 seconds without use also leaves one, so after a burst there are about as many as the burst opened, even with a pool that is large enough.
 - **Connections are opened, but the peak is below the setting**: then the pool isn't the cause. Either the connections had no call for 60 seconds, which is normal when the load comes in bursts, or the backend closed them. Backends close connections after their own idle timeout (5 seconds by default in Node's `http` server), or after a number of requests (100 by default in Tomcat's `maxKeepAliveRequests`).
 - **Calls fail on reused connections** (`wsgw_app_requests_total{reused="true", outcome="error"}`): the backend probably closed the connection just when wsgw reused it. Make the backend's idle timeout longer than wsgw's 60 seconds.
 - **A larger setting costs nothing until it is needed.** The pool only keeps connections that a burst opened, and closes them after 60 seconds without use. Lower the setting only if the backend can't hold that many connections from every wsgw instance at once.

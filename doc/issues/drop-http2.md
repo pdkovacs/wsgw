@@ -1,6 +1,6 @@
 # Drop HTTP/2, and use large enough connection pools instead
 
-Draft, 2026-12-20. Started, see [the plan](#plan) at the end. Written for a new session, from the measurements made
+Draft, 2026-12-20. Steps 1 to 4 of [the plan](#plan) at the end are done, step 5 is next. Written for a new session, from the measurements made
 while working on `wsgw-jakarta`, where HTTP/2 is already gone (`ef06c6e`).
 
 ## Why
@@ -170,6 +170,37 @@ Only once the tests in progress on the cluster are finished, and the cluster is 
 - The new metrics must agree with the socket counts that the script records, and the round at 2 must show the "too
   small" signs. If not, the hints get corrected.
 - If the pools don't help as expected, stop before removing anything.
+
+**Done on 2026-12-21**, from `eaf9e70`. The pools help as expected. Averages of runs 2 to 4, no errors, failed
+connections or listen overflows in any of the 12 runs:
+
+| | HTTP/2 | HTTP/1.1, app pool 1024 | Both pools 1024 | Gateway pool 2 |
+|---|---|---|---|---|
+| **128 users**: pushes/s | 15,878 | 16,285 | 16,642 | |
+| New connections: app, gateway | 1, 1 | 514, 253 | 526, 129 | |
+| **256 users**: pushes/s | 18,028 | 19,448 | 18,864 | 18,860 |
+| New connections: app, gateway | 1, 1 | 1,029, 509 | 1,029, 257 | 1,029, 508 |
+
+- The gateway opens one connection per user and run. Not fewer, because the 120 s between runs exceed the 60 s idle
+  timeout.
+- The 3 % fewer pushes/s at 256 users are noise: the round at 2 has the same, and the gateway's pool isn't on the push
+  path.
+- `connections.opened` agrees with the sockets in both pods, within 2. `peak_in_flight_requests` was 128 and 256 in the
+  gateway, 512 and 1,024 in the app: 4 × users, as expected.
+- The round at 2 shows the "too small" signs: a peak of about 255, about 505 connections opened per run, and
+  `connections.open` at 2.
+- **Corrected in the hints: `reused` overstates reuse.** At 128 users, run 1 opened 127 connections, but only 51
+  requests had `reused=false`; at 2, 507 of 512 requests needed a new connection, and 7 to 26 % were still counted as
+  reused. Go marks a connection as reused when it goes into the pool. A request waiting for its own new connection
+  takes one that another request has just returned, and the new one goes into the pool without having carried a
+  request. The hints now use `connections.opened` / `requests` for the share of new connections. The tests in
+  `httppool_test.go` don't see this: their server holds the requests until all have arrived.
+- **Also added to the hints: TIME_WAIT is a sign only compared with the connections opened.** The clients now close
+  idle connections at 60 s, before the servers at 90 s, so the sockets in TIME_WAIT moved to the client side: in the
+  app from about 270 to about 1,035 at 256 users, in the gateway as many as it opened.
+- Recorded in `~/claude-conversations/wsgw-jakarta/rounds/1221-1107-go-pool-128`, `1221-1115-go-pool-256` and
+  `1221-1124-go-pool2-256`. The metrics come from Prometheus, filtered by the pod: the series of a replaced pod stays in
+  a `sum` for 5 minutes.
 
 ### 5. Remove HTTP/2
 
