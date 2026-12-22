@@ -119,6 +119,9 @@ func createWsgwRequestHandler(configuration config.Config, createConnectionId fu
 	})
 
 	wsConns := newWsConnections(configuration.Push)
+	connectAdmission := newConnectAdmission(configuration.Connect)
+	// A registration timeout is an establishment that failed, as a connect timeout is.
+	wsConns.onRegistrationTimeout = connectAdmission.establishmentFailed
 
 	appUrls := &appURLs{
 		baseUrl: configuration.AppBaseUrl,
@@ -129,6 +132,7 @@ func createWsgwRequestHandler(configuration config.Config, createConnectionId fu
 		connectHandler(
 			appUrls,
 			wsConns,
+			connectAdmission,
 			configuration.LoadBalancerAddress,
 			createConnectionId,
 			configuration.AckNewConnWithConnId,

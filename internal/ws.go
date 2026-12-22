@@ -177,6 +177,8 @@ const defaultClientWriteTimeout = 20 * time.Second
 type wsConnections struct {
 	settings           config.PushSettings
 	clientWriteTimeout time.Duration
+	// onRegistrationTimeout is called once per connection flagged for termination: an establishment that failed.
+	onRegistrationTimeout func()
 
 	wsMapMux sync.Mutex
 	wsMap    map[ConnectionID]*connection
@@ -192,10 +194,11 @@ var errOpenedTooLate = errors.New("opened too late: a push gave up waiting for i
 
 func newWsConnections(settings config.PushSettings) *wsConnections {
 	return &wsConnections{
-		settings:           settings,
-		clientWriteTimeout: defaultClientWriteTimeout,
-		wsMap:              make(map[ConnectionID]*connection),
-		metrics:            newWsMetrics(),
+		settings:              settings,
+		clientWriteTimeout:    defaultClientWriteTimeout,
+		onRegistrationTimeout: func() {},
+		wsMap:                 make(map[ConnectionID]*connection),
+		metrics:               newWsMetrics(),
 	}
 }
 
@@ -418,6 +421,7 @@ func (wsconns *wsConnections) awaitOpen(ctx context.Context, conn *connection) e
 	if gaveUp {
 		// Counted once per flagged connection: the pushes that come later find it flagged already.
 		wsconns.metrics.registrationTimeouts.Add(ctx, 1, registrationGate)
+		wsconns.onRegistrationTimeout()
 	}
 	if phase != phaseOpen {
 		return errConnectionGone

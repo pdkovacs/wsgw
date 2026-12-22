@@ -1,7 +1,7 @@
 # Port the backpressure handling from wsgw-jakarta
 
 Plan, 2026-12-20. Written for a new session, from a comparison of the two gateways made while working on
-`wsgw-jakarta`. **In progress**: decisions taken on 2026-12-21 (see [Decisions](#decisions)), stages 1 and 2 done (see
+`wsgw-jakarta`. **In progress**: decisions taken on 2026-12-21 (see [Decisions](#decisions)), stages 1 to 3 done (see
 [Progress](#progress)).
 
 ## Why
@@ -41,9 +41,8 @@ The other differences that matter here:
 Taken on 2026-12-21:
 
 1. **Any 2xx**, in both gateways. Done in Go for all three requests to the app (connect, relayed frame, disconnect
-   notification), in stage 1. In Java, still open: see `wsgw-jakarta/docs/issues/relay-warns-about-204.md`, and the
-   204 check in `ConnectionRequest`.
-2. **204**, and change the Java gateway: not done yet, it is in the other repository (`MessageRequest`, `MessageIT`).
+   notification), in stage 1. Done in Java too (`f8b35c4` there).
+2. **204**, and change the Java gateway: done in Java too (`aa08f57` there).
 3. **The Java way**: a push is written to the socket during the request, under a send lock with a time limit. See
    stage 2.
 4. and 5. Settled. As for 5, both issues are fixed in wsgw-jakarta (`2d8f94d`, `7a03cc3`), so there is nothing to
@@ -205,6 +204,33 @@ Tests: `internal/ws_test.go` (written before the answer; 429; the breaker's 503 
 gate's wait, timeout, removal; unknown id; write error; disconnect), `internal/circuit_breaker_test.go`,
 `internal/config/config_test.go`, and `TestPushBeforeTheWebSocketIsAccepted` in the integration suite, where the mock
 app pushes before it answers the connect.
+
+### Stage 3: done on 2026-12-21
+
+- **The connect's time limit**: the app has `WSGW_CONNECT_WAIT_TIMEOUT` (10 s) to answer `GET /ws/connect/{id}`,
+  establishing the HTTP connection included, or the client gets **504**. The phase of the timeout (`connect` or
+  `response`) is told apart with an `httptrace` hook on `GotConn`, where Java reads it off the exception type. A
+  client that gives up is no timeout. The global client timeout to the app, 15 s (`appRequestTimeout`), still caps the
+  setting.
+- **The failure breaker**, shared by all connects (`connectAdmission.breaker`): connect timeouts and registration
+  timeouts (stage 2's flagging, through `wsConnections.onRegistrationTimeout`) feed it. Above the threshold, 503 with
+  the jittered remaining hold-down, before anything else, without asking the app.
+- **The in-flight bound** (`WSGW_MAX_IN_FLIGHT_CONNECTS`): 503, with `Retry-After` the jittered 0.9 quantile of the
+  recent connect latency, or `WSGW_DEFAULT_ADMISSION_HOLD_DOWN` without any. The quantile is read from
+  `latencyEstimate`: a histogram with 2% buckets in 3 rotating slots over 2 minutes, as Micrometer's percentiles,
+  which Java reads, work. Like Java, it is kept apart from the exported histogram.
+- **An unreachable app** still gives 502 at once, and is neither a latency sample nor a failure.
+- **Metrics**: `wsgw.connect.inflight`, `wsgw.connect.latency`, `wsgw.connect.timeouts` (by `phase`), all with
+  `flow=connect`, `site=gw_to_app`.
+- **Tests**: `internal/connect_test.go`, over real HTTP: 504 in each phase (the metric read back), shedding after the
+  threshold without reaching the app, 502 for an unreachable app with nothing counted, the in-flight bound and its
+  `Retry-After`, and registration timeouts shedding new connections. `internal/latency_estimate_test.go` for the
+  estimate.
+
+Not ported: the gateway's own `WWW-Authenticate: Basic realm="wsgw"` on a 401 (section 2.4.1's signal table). It isn't
+backpressure, and a Basic challenge could be wrong for backends with other schemes. To be decided on its own.
+
+As in Java, the app's own 429 or 503 to a connect becomes a 502, and its `Retry-After` is lost.
 
 ## Afterwards: the cross test
 

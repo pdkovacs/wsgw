@@ -20,6 +20,7 @@ type Config struct {
 	MaxIdleAppConns       int
 	MaxPushBytes          int
 	Push                  PushSettings
+	Connect               ConnectSettings
 	AckNewConnWithConnId  bool
 	LoadBalancerAddress   string // TODO: remove this
 	OtlpEndpoint          string
@@ -49,6 +50,35 @@ type PushSettings struct {
 	SendLockTimeoutsPreemptThreshold int
 	// SendLockTimeoutPreemptHoldDown ...for this long.
 	SendLockTimeoutPreemptHoldDown time.Duration
+}
+
+// ConnectSettings are the knobs of the CONNECT flow, with the names and defaults of wsgw-jakarta (docs/backpressure.md,
+// section 2.4 there).
+type ConnectSettings struct {
+	// MaxInFlightConnects bounds the connects awaiting the app's answer. Above it, connects are refused with 503.
+	MaxInFlightConnects int
+	// DefaultAdmissionHoldDown is the Retry-After of that 503 when there is no recent connect latency to estimate it
+	// from.
+	DefaultAdmissionHoldDown time.Duration
+	// ConnectFailureCountWindow, ConnectFailurePreemptThreshold: more than the threshold of failed establishments
+	// (timeouts on the app's connect, and registration timeouts) within one window make the gateway shed new
+	// connections with 503...
+	ConnectFailureCountWindow      time.Duration
+	ConnectFailurePreemptThreshold int
+	// ConnectPreemptHoldDown ...for this long.
+	ConnectPreemptHoldDown time.Duration
+	// ConnectWaitTimeout is how long the gateway waits for the app's answer to a connect, before it answers 504.
+	ConnectWaitTimeout time.Duration
+}
+
+// DefaultConnectSettings are wsgw-jakarta's defaults.
+var DefaultConnectSettings = ConnectSettings{
+	MaxInFlightConnects:            10000,
+	DefaultAdmissionHoldDown:       10 * time.Second,
+	ConnectFailureCountWindow:      30 * time.Second,
+	ConnectFailurePreemptThreshold: 30,
+	ConnectPreemptHoldDown:         30 * time.Second,
+	ConnectWaitTimeout:             10 * time.Second,
 }
 
 // DefaultPushSettings are wsgw-jakarta's defaults.
@@ -84,6 +114,7 @@ func GetConfig(args []string) Config {
 		MaxIdleAppConns:       positiveInt(k, "MAX_IDLE_APP_CONNS", DefaultMaxIdleAppConns),
 		MaxPushBytes:          positiveInt(k, "MAX_PUSH_BYTES", DefaultMaxPushBytes),
 		Push:                  readPushSettings(k),
+		Connect:               readConnectSettings(k),
 		AckNewConnWithConnId:  k.Bool("ACK_NEW_CONN_WITH_CONN_ID"),
 		LoadBalancerAddress:   k.String("LOAD_BALANCER_ADDRESS"),
 		OtlpEndpoint:          k.String("OTLP_ENDPOINT"),
@@ -115,6 +146,17 @@ func readPushSettings(k *koanf.Koanf) PushSettings {
 		SendLockTimeoutCountWindow:       positiveDuration(k, "SEND_LOCK_TIMEOUT_COUNT_WINDOW", DefaultPushSettings.SendLockTimeoutCountWindow),
 		SendLockTimeoutsPreemptThreshold: positiveInt(k, "SEND_LOCK_TIMEOUTS_PREEMPT_THRESHOLD", DefaultPushSettings.SendLockTimeoutsPreemptThreshold),
 		SendLockTimeoutPreemptHoldDown:   positiveDuration(k, "SEND_LOCK_TIMEOUT_PREEMPT_HOLD_DOWN", DefaultPushSettings.SendLockTimeoutPreemptHoldDown),
+	}
+}
+
+func readConnectSettings(k *koanf.Koanf) ConnectSettings {
+	return ConnectSettings{
+		MaxInFlightConnects:            positiveInt(k, "MAX_IN_FLIGHT_CONNECTS", DefaultConnectSettings.MaxInFlightConnects),
+		DefaultAdmissionHoldDown:       positiveDuration(k, "DEFAULT_ADMISSION_HOLD_DOWN", DefaultConnectSettings.DefaultAdmissionHoldDown),
+		ConnectFailureCountWindow:      positiveDuration(k, "CONNECT_FAILURE_COUNT_WINDOW", DefaultConnectSettings.ConnectFailureCountWindow),
+		ConnectFailurePreemptThreshold: positiveInt(k, "CONNECT_FAILURE_PREEMPT_THRESHOLD", DefaultConnectSettings.ConnectFailurePreemptThreshold),
+		ConnectPreemptHoldDown:         positiveDuration(k, "CONNECT_PREEMPT_HOLD_DOWN", DefaultConnectSettings.ConnectPreemptHoldDown),
+		ConnectWaitTimeout:             positiveDuration(k, "CONNECT_WAIT_TIMEOUT", DefaultConnectSettings.ConnectWaitTimeout),
 	}
 }
 
