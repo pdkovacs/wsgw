@@ -28,6 +28,12 @@ const NoContentCredential = "no-content"
 // RefusingCredential makes the app refuse the connection with 503, which is neither a success nor a 401.
 const RefusingCredential = "refusing"
 
+// PushOnConnectCredential makes the app push WelcomeMessage to the client as soon as it is asked to accept the
+// connection, before it answers: the push reaches the gateway before the WebSocket exists.
+const PushOnConnectCredential = "push-on-connect"
+
+const WelcomeMessage = "welcome"
+
 // successStatus is the status the app answers a request with, when it succeeds.
 func successStatus(g *gin.Context) int {
 	if g.GetHeader("Authorization") == NoContentCredential {
@@ -52,6 +58,8 @@ type MockApp interface {
 	SendToClientVia(ctx context.Context, baseUrl string, connId wsgw.ConnectionID, message MessageJSON) error
 	On(methodName string, connId wsgw.ConnectionID, arguments ...any)
 	ExpectConnDisconn(connId wsgw.ConnectionID)
+	// BeforeAccepting makes the app run hook when it is asked to accept the connection, before it answers.
+	BeforeAccepting(connId wsgw.ConnectionID, hook func())
 	GetCalls(connId wsgw.ConnectionID) []mock.Call
 	OnDisconnect(connectionId wsgw.ConnectionID) chan struct{}
 	// NewConnectionCount is the number of HTTP connections accepted so far.
@@ -115,13 +123,16 @@ type mockApplication struct {
 	logger       zerolog.Logger
 	connMocks    map[string]*MyMock
 	connMocksMux sync.Mutex
-	newConns     atomic.Int64
+	// acceptHooks are the hooks set with BeforeAccepting. connMocksMux guards them, too.
+	acceptHooks map[string]func()
+	newConns    atomic.Int64
 }
 
 func NewMockApp(getwsgwUrl func() string) MockApp {
 	return &mockApplication{
-		getwsgwUrl: getwsgwUrl,
-		connMocks:  make(map[string]*MyMock),
+		getwsgwUrl:  getwsgwUrl,
+		connMocks:   make(map[string]*MyMock),
+		acceptHooks: make(map[string]func()),
 	}
 }
 
@@ -202,6 +213,26 @@ func (m *mockApplication) createMockAppRequestHandler() (http.Handler, error) {
 
 	ws.GET(fmt.Sprintf("%s/:%s", wsgw.ConnectPath, connIdParam), func(g *gin.Context) {
 		logger := zerolog.Ctx(g.Request.Context()).With().Logger()
+
+		if g.GetHeader("Authorization") == PushOnConnectCredential {
+			connId := wsgw.ConnectionID(g.Param(connIdParam))
+			pushed := make(chan struct{})
+			go func() {
+				close(pushed)
+				if err := m.SendToClient(logger.WithContext(context.Background()), connId, MessageJSON{"message": WelcomeMessage}); err != nil {
+					logger.Error().Err(err).Msg("failed to push the welcome message")
+				}
+			}()
+			<-pushed
+			time.Sleep(10 * time.Millisecond) // let the push reach the gateway first
+		}
+
+		m.connMocksMux.Lock()
+		acceptHook := m.acceptHooks[g.Param(connIdParam)]
+		m.connMocksMux.Unlock()
+		if acceptHook != nil {
+			acceptHook()
+		}
 
 		if connId := g.Param(connIdParam); connId != "" {
 			m.connMocksMux.Lock()
@@ -286,6 +317,12 @@ func (m *mockApplication) On(methodName string, connId wsgw.ConnectionID, argume
 func (s *mockApplication) ExpectConnDisconn(connId wsgw.ConnectionID) {
 	s.On(MockMethodConnect, connId)
 	s.On(MockMethodDisconnected, connId)
+}
+
+func (m *mockApplication) BeforeAccepting(connId wsgw.ConnectionID, hook func()) {
+	m.connMocksMux.Lock()
+	defer m.connMocksMux.Unlock()
+	m.acceptHooks[string(connId)] = hook
 }
 
 func (m *mockApplication) GetCalls(connId wsgw.ConnectionID) []mock.Call {

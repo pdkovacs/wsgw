@@ -2,45 +2,93 @@ package wsgw
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"wsgw/internal/config"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
-// stalledClient stands for a client that doesn't read: every write blocks until its context ends.
-type stalledClient struct{}
-
-func (stalledClient) Close() error { return nil }
-
-func (stalledClient) Write(ctx context.Context, _ string) error {
-	<-ctx.Done()
-	return ctx.Err()
+// fakeClient stands for a client's WebSocket. It never sends anything. Its writes go to written, unless blocked: then
+// they wait until unblock is closed. With writeErr set, they fail.
+type fakeClient struct {
+	written  chan string
+	blocked  bool
+	unblock  chan struct{}
+	writeErr error
 }
 
-func (stalledClient) Read(ctx context.Context) (string, error) {
+func newFakeClient() *fakeClient {
+	return &fakeClient{written: make(chan string, 16), unblock: make(chan struct{})}
+}
+
+// stalled is a client that doesn't read: its writes block until the test ends.
+func stalled(t *testing.T) *fakeClient {
+	client := newFakeClient()
+	client.blocked = true
+	t.Cleanup(func() { close(client.unblock) })
+	return client
+}
+
+func (c *fakeClient) Close() error { return nil }
+
+func (c *fakeClient) Write(ctx context.Context, msg string) error {
+	if c.blocked {
+		select {
+		case <-c.unblock:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if c.writeErr != nil {
+		return c.writeErr
+	}
+	c.written <- msg
+	return nil
+}
+
+func (c *fakeClient) Read(ctx context.Context) (string, error) {
 	<-ctx.Done()
 	return "", ctx.Err()
 }
 
-// startConnection runs a connection's message loop until the test ends, and returns the loop's result.
-func startConnection(t *testing.T, ws *wsConnections, connId ConnectionID) <-chan error {
+var testSettings = config.PushSettings{
+	RegistrationWaitTimeout:          time.Second,
+	SendLockTimeout:                  50 * time.Millisecond,
+	SendLockTimeoutCountWindow:       30 * time.Second,
+	SendLockTimeoutsPreemptThreshold: 3,
+	SendLockTimeoutPreemptHoldDown:   30 * time.Second,
+}
+
+func newTestConnections(settings config.PushSettings) *wsConnections {
+	ws := newWsConnections(settings)
+	ws.clientWriteTimeout = 5 * time.Second
+	return ws
+}
+
+// open opens a registered connection, runs its message loop until the test ends, and returns the loop's result.
+func open(t *testing.T, ws *wsConnections, conn *connection, client wsIO) <-chan error {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	require.NoError(t, ws.open(ctx, conn, client))
 	result := make(chan error, 1)
 	go func() {
-		result <- ws.processMessages(ctx, connId, stalledClient{}, func(context.Context, string) error { return nil })
+		result <- ws.processMessages(ctx, conn, func(context.Context, string) error { return nil })
 	}()
-	require.Eventually(t, func() bool {
-		_, err := ws.getConnection(connId)
-		return err == nil
-	}, time.Second, time.Millisecond)
 	return result
+}
+
+// startConnection registers a connection and opens it.
+func startConnection(t *testing.T, ws *wsConnections, connId ConnectionID, client wsIO) (*connection, <-chan error) {
+	conn := ws.register(connId)
+	return conn, open(t, ws, conn, client)
 }
 
 func newTestEngine(ws *wsConnections) *gin.Engine {
@@ -57,53 +105,185 @@ func post(engine *gin.Engine, path string) *httptest.ResponseRecorder {
 	return recorder
 }
 
-// When the connection's queue is full, a push is refused with 503, and Retry-After, which the contract requires for
-// every 503.
-func TestPushToAFullQueue(t *testing.T) {
-	ws := newWsConnections()
-	connId := ConnectionID("stalled")
-	startConnection(t, ws, connId)
-	engine := newTestEngine(ws)
-	path := fmt.Sprintf("%s/%s", MessagePath, connId)
+func pushPath(connId ConnectionID) string {
+	return fmt.Sprintf("%s/%s", MessagePath, connId)
+}
 
-	// The loop takes one push and blocks writing it, and the queue holds connectionMessageBuffer more.
-	var answer *httptest.ResponseRecorder
-	accepted := 0
-	for range ws.connectionMessageBuffer + 2 {
-		answer = post(engine, path)
-		if answer.Code != http.StatusNoContent {
-			break
-		}
-		accepted++
+// postInBackground pushes without waiting for the answer, which the returned channel gets.
+func postInBackground(engine *gin.Engine, path string) <-chan *httptest.ResponseRecorder {
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- post(engine, path) }()
+	return answer
+}
+
+func receive[T any](t *testing.T, ch <-chan T) T {
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(2 * time.Second):
+		t.Fatal("nothing received")
+		panic("unreachable")
+	}
+}
+
+// waitUntilHeld waits until a push holds the connection's send lock.
+func waitUntilHeld(t *testing.T, conn *connection) {
+	require.Eventually(t, func() bool { return len(conn.sendLock) == 1 }, time.Second, time.Millisecond)
+}
+
+// A push is answered once it is written to the client.
+func TestPushIsWrittenBeforeTheAnswer(t *testing.T) {
+	ws := newTestConnections(testSettings)
+	client := newFakeClient()
+	startConnection(t, ws, "conn", client)
+
+	require.Equal(t, http.StatusNoContent, post(newTestEngine(ws), pushPath("conn")).Code)
+	select {
+	case msg := <-client.written:
+		require.Equal(t, "hello", msg)
+	default:
+		t.Fatal("answered before the message was written")
+	}
+}
+
+// A push that doesn't get the send lock within the send-lock timeout is refused with 429.
+func TestPushWaitingTooLongForTheSendLock(t *testing.T) {
+	ws := newTestConnections(testSettings)
+	conn, _ := startConnection(t, ws, "conn", stalled(t))
+	engine := newTestEngine(ws)
+
+	postInBackground(engine, pushPath("conn"))
+	waitUntilHeld(t, conn)
+
+	start := time.Now()
+	answer := post(engine, pushPath("conn"))
+	require.Equal(t, http.StatusTooManyRequests, answer.Code)
+	require.GreaterOrEqual(t, time.Since(start), testSettings.SendLockTimeout)
+}
+
+// Once there are more send-lock timeouts than the threshold, the pushes to the connection are refused with 503 and a
+// jittered Retry-After, at once, while the hold-down lasts.
+func TestBreakerShedsThePushesToAConnection(t *testing.T) {
+	ws := newTestConnections(testSettings)
+	conn, _ := startConnection(t, ws, "conn", stalled(t))
+	engine := newTestEngine(ws)
+
+	postInBackground(engine, pushPath("conn"))
+	waitUntilHeld(t, conn)
+	for range testSettings.SendLockTimeoutsPreemptThreshold + 1 {
+		require.Equal(t, http.StatusTooManyRequests, post(engine, pushPath("conn")).Code)
 	}
 
-	require.GreaterOrEqual(t, accepted, ws.connectionMessageBuffer)
+	start := time.Now()
+	answer := post(engine, pushPath("conn"))
+	require.Less(t, time.Since(start), testSettings.SendLockTimeout, "a shed push doesn't wait for the send lock")
 	require.Equal(t, http.StatusServiceUnavailable, answer.Code)
-	require.Equal(t, "1", answer.Header().Get("Retry-After"))
+	retryAfter, err := strconv.Atoi(answer.Header().Get("Retry-After"))
+	require.NoError(t, err)
+	holdDown := int(testSettings.SendLockTimeoutPreemptHoldDown.Seconds())
+	require.GreaterOrEqual(t, retryAfter, holdDown/2)
+	require.LessOrEqual(t, retryAfter, holdDown)
+}
+
+// The breaker is per connection: a stalled client costs only the pushes addressed to it.
+func TestBreakerOfOneConnectionSparesTheOthers(t *testing.T) {
+	ws := newTestConnections(testSettings)
+	stalledConn, _ := startConnection(t, ws, "stalled", stalled(t))
+	startConnection(t, ws, "healthy", newFakeClient())
+	engine := newTestEngine(ws)
+
+	postInBackground(engine, pushPath("stalled"))
+	waitUntilHeld(t, stalledConn)
+	for range testSettings.SendLockTimeoutsPreemptThreshold + 1 {
+		post(engine, pushPath("stalled"))
+	}
+	require.Equal(t, http.StatusServiceUnavailable, post(engine, pushPath("stalled")).Code)
+
+	require.Equal(t, http.StatusNoContent, post(engine, pushPath("healthy")).Code)
+}
+
+// waitUntilPushWaits waits until a push is waiting for the connection to open.
+func waitUntilPushWaits(t *testing.T, conn *connection) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		conn.state.mux.Lock()
+		defer conn.state.mux.Unlock()
+		return conn.state.pushWaited
+	}, time.Second, time.Millisecond)
+}
+
+// A push that arrives before the WebSocket is accepted waits for it, and is delivered.
+func TestPushWaitsForTheConnectionToOpen(t *testing.T) {
+	ws := newTestConnections(testSettings)
+	conn := ws.register("conn")
+	answer := postInBackground(newTestEngine(ws), pushPath("conn"))
+	waitUntilPushWaits(t, conn)
+
+	client := newFakeClient()
+	open(t, ws, conn, client)
+
+	require.Equal(t, http.StatusNoContent, receive(t, answer).Code)
+	require.Equal(t, "hello", receive(t, client.written))
+}
+
+// A push that waits longer than the registration-wait timeout gets 410, and so do the later ones. The connection is
+// flagged: when the WebSocket is accepted at last, the connection can't be opened, so that it is closed with 1013.
+func TestPushGivesUpWaitingForTheConnectionToOpen(t *testing.T) {
+	settings := testSettings
+	settings.RegistrationWaitTimeout = 50 * time.Millisecond
+	ws := newTestConnections(settings)
+	engine := newTestEngine(ws)
+	conn := ws.register("conn")
+
+	require.Equal(t, http.StatusGone, post(engine, pushPath("conn")).Code)
+	start := time.Now()
+	require.Equal(t, http.StatusGone, post(engine, pushPath("conn")).Code)
+	require.Less(t, time.Since(start), settings.RegistrationWaitTimeout, "a flagged connection is refused at once")
+
+	require.ErrorIs(t, ws.open(context.Background(), conn, newFakeClient()), errOpenedTooLate)
+}
+
+// A push waiting for a connection that the app refuses, or whose WebSocket can't be accepted, gets 410.
+func TestPushToAConnectionRemovedBeforeItOpens(t *testing.T) {
+	ws := newTestConnections(testSettings)
+	conn := ws.register("conn")
+	answer := postInBackground(newTestEngine(ws), pushPath("conn"))
+	waitUntilPushWaits(t, conn)
+
+	ws.remove(conn)
+
+	require.Equal(t, http.StatusGone, receive(t, answer).Code)
+	_, found := ws.getConnection("conn")
+	require.False(t, found)
 }
 
 func TestPushToAnUnknownConnection(t *testing.T) {
-	engine := newTestEngine(newWsConnections())
+	engine := newTestEngine(newTestConnections(testSettings))
 
-	require.Equal(t, http.StatusNotFound, post(engine, fmt.Sprintf("%s/%s", MessagePath, "unknown")).Code)
+	require.Equal(t, http.StatusGone, post(engine, pushPath("unknown")).Code)
+}
+
+// A push whose write fails gets 502, and the connection is closed.
+func TestPushFailingToWrite(t *testing.T) {
+	ws := newTestConnections(testSettings)
+	client := newFakeClient()
+	client.writeErr = errors.New("broken pipe")
+	_, result := startConnection(t, ws, "conn", client)
+
+	require.Equal(t, http.StatusBadGateway, post(newTestEngine(ws), pushPath("conn")).Code)
+	require.NoError(t, receive(t, result))
 }
 
 // The app's disconnect request ends the connection's loop without an error, so that the WebSocket is closed normally.
 func TestDisconnectEndsTheConnection(t *testing.T) {
-	ws := newWsConnections()
-	connId := ConnectionID("to-close")
-	result := startConnection(t, ws, connId)
+	ws := newTestConnections(testSettings)
+	_, result := startConnection(t, ws, "to-close", newFakeClient())
 
-	require.Equal(t, http.StatusNoContent, post(newTestEngine(ws), fmt.Sprintf("%s/%s", DisconnectPath, connId)).Code)
+	require.Equal(t, http.StatusNoContent, post(newTestEngine(ws), fmt.Sprintf("%s/%s", DisconnectPath, "to-close")).Code)
 
-	select {
-	case err := <-result:
-		require.NoError(t, err)
-	case <-time.After(time.Second):
-		t.Fatal("the connection's loop didn't end")
-	}
-	_, err := ws.getConnection(connId)
-	require.ErrorIs(t, err, errConnectionNotFound)
+	require.NoError(t, receive(t, result))
+	_, found := ws.getConnection("to-close")
+	require.False(t, found)
 }
 
 func TestRetryAfterSeconds(t *testing.T) {

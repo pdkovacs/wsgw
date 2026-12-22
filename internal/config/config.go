@@ -3,9 +3,11 @@ package config
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/knadh/koanf/providers/env/v2"
 	"github.com/knadh/koanf/v2"
@@ -17,6 +19,7 @@ type Config struct {
 	AppBaseUrl            string
 	MaxIdleAppConns       int
 	MaxPushBytes          int
+	Push                  PushSettings
 	AckNewConnWithConnId  bool
 	LoadBalancerAddress   string // TODO: remove this
 	OtlpEndpoint          string
@@ -32,6 +35,30 @@ const DefaultMaxIdleAppConns = 1024
 
 // DefaultMaxPushBytes is the largest push the gateway accepts by default, as in wsgw-jakarta.
 const DefaultMaxPushBytes = 256 * 1024
+
+// PushSettings are the knobs of the PUSH flow, with the names and defaults of wsgw-jakarta (docs/backpressure.md,
+// sections 2.2 and 2.3 there).
+type PushSettings struct {
+	// RegistrationWaitTimeout is how long a push waits for its connection to finish establishing.
+	RegistrationWaitTimeout time.Duration
+	// SendLockTimeout is how long a push waits for the connection's send path to free up, before it fails with 429.
+	SendLockTimeout time.Duration
+	// SendLockTimeoutCountWindow, SendLockTimeoutsPreemptThreshold: more than the threshold of send-lock timeouts on one
+	// connection within one window make the gateway shed pushes to that connection with 503...
+	SendLockTimeoutCountWindow       time.Duration
+	SendLockTimeoutsPreemptThreshold int
+	// SendLockTimeoutPreemptHoldDown ...for this long.
+	SendLockTimeoutPreemptHoldDown time.Duration
+}
+
+// DefaultPushSettings are wsgw-jakarta's defaults.
+var DefaultPushSettings = PushSettings{
+	RegistrationWaitTimeout:          10 * time.Second,
+	SendLockTimeout:                  10 * time.Second,
+	SendLockTimeoutCountWindow:       30 * time.Second,
+	SendLockTimeoutsPreemptThreshold: 3,
+	SendLockTimeoutPreemptHoldDown:   30 * time.Second,
+}
 
 func GetConfig(args []string) Config {
 	var k = koanf.New(".")
@@ -56,6 +83,7 @@ func GetConfig(args []string) Config {
 		AppBaseUrl:            k.String("APP_BASE_URL"),
 		MaxIdleAppConns:       positiveInt(k, "MAX_IDLE_APP_CONNS", DefaultMaxIdleAppConns),
 		MaxPushBytes:          positiveInt(k, "MAX_PUSH_BYTES", DefaultMaxPushBytes),
+		Push:                  readPushSettings(k),
 		AckNewConnWithConnId:  k.Bool("ACK_NEW_CONN_WITH_CONN_ID"),
 		LoadBalancerAddress:   k.String("LOAD_BALANCER_ADDRESS"),
 		OtlpEndpoint:          k.String("OTLP_ENDPOINT"),
@@ -78,6 +106,68 @@ func positiveInt(k *koanf.Koanf, key string, defaultValue int) int {
 		panic(fmt.Sprintf("%s%s must be a positive integer, not %q", envNamePrefix, key, text))
 	}
 	return value
+}
+
+func readPushSettings(k *koanf.Koanf) PushSettings {
+	return PushSettings{
+		RegistrationWaitTimeout:          positiveDuration(k, "REGISTRATION_WAIT_TIMEOUT", DefaultPushSettings.RegistrationWaitTimeout),
+		SendLockTimeout:                  positiveDuration(k, "SEND_LOCK_TIMEOUT", DefaultPushSettings.SendLockTimeout),
+		SendLockTimeoutCountWindow:       positiveDuration(k, "SEND_LOCK_TIMEOUT_COUNT_WINDOW", DefaultPushSettings.SendLockTimeoutCountWindow),
+		SendLockTimeoutsPreemptThreshold: positiveInt(k, "SEND_LOCK_TIMEOUTS_PREEMPT_THRESHOLD", DefaultPushSettings.SendLockTimeoutsPreemptThreshold),
+		SendLockTimeoutPreemptHoldDown:   positiveDuration(k, "SEND_LOCK_TIMEOUT_PREEMPT_HOLD_DOWN", DefaultPushSettings.SendLockTimeoutPreemptHoldDown),
+	}
+}
+
+// positiveDuration returns the setting's value, or defaultValue if it isn't set. The value is an ISO-8601 duration, as
+// wsgw-jakarta reads it (PT10S, PT0.5S, PT1M30S), or one in Go's format (10s, 500ms). It panics if the value isn't a
+// positive duration in either format.
+func positiveDuration(k *koanf.Koanf, key string, defaultValue time.Duration) time.Duration {
+	if !k.Exists(key) {
+		return defaultValue
+	}
+	text := k.String(key)
+	value, err := ParseDuration(text)
+	if err != nil || value <= 0 {
+		panic(fmt.Sprintf("%s%s must be a positive duration, such as PT10S or 10s, not %q", envNamePrefix, key, text))
+	}
+	return value
+}
+
+// The part of ISO-8601 that Java's Duration.parse reads: days, hours, minutes and seconds, the seconds with a fraction.
+var isoDuration = regexp.MustCompile(`^([-+]?)P(?:([-+]?[0-9]+)D)?(?:T(?:([-+]?[0-9]+)H)?(?:([-+]?[0-9]+)M)?(?:([-+]?[0-9]+(?:[.,][0-9]{0,9})?)S)?)?$`)
+
+// ParseDuration reads an ISO-8601 duration (PT10S), as Java's Duration.parse does, or one in Go's format (10s).
+func ParseDuration(text string) (time.Duration, error) {
+	text = strings.TrimSpace(text)
+	match := isoDuration.FindStringSubmatch(strings.ToUpper(text))
+	if match == nil {
+		return time.ParseDuration(text)
+	}
+	if strings.HasSuffix(match[0], "T") || match[0] == "P" || match[0] == "-P" || match[0] == "+P" {
+		return 0, fmt.Errorf("not a duration: %q", text)
+	}
+	var total time.Duration
+	for i, unit := range []time.Duration{24 * time.Hour, time.Hour, time.Minute} {
+		if match[i+2] == "" {
+			continue
+		}
+		n, err := strconv.ParseInt(match[i+2], 10, 64)
+		if err != nil {
+			return 0, err
+		}
+		total += time.Duration(n) * unit
+	}
+	if match[5] != "" {
+		seconds, err := strconv.ParseFloat(strings.Replace(match[5], ",", ".", 1), 64)
+		if err != nil {
+			return 0, err
+		}
+		total += time.Duration(seconds * float64(time.Second))
+	}
+	if match[1] == "-" {
+		total = -total
+	}
+	return total, nil
 }
 
 var instanceId string

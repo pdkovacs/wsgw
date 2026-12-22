@@ -55,7 +55,7 @@ A working backend implementation suitable for poking at locally lives in [`test/
 | Method | Path | Purpose |
 |---|---|---|
 | `GET`  | `/connect` | Client opens a WebSocket. Returns `101` on success, `401` if the backend rejects auth, `502` if the backend can't be reached or answers anything else, `500` on internal errors. The `X-WSGW-CONNECTION-ID` response header carries the connect-ack (see below) when `WSGW_ACK_NEW_CONN_WITH_CONN_ID=true`. |
-| `POST` | `/message/{connectionId}` | Backend sends a message to a specific client. Body is opaque (delivered to the WebSocket as-is). Returns `204` once the message is queued for the client, `404` if the connection is unknown, `413` if the body is larger than `WSGW_MAX_PUSH_BYTES`, `503` with `Retry-After` if the connection's queue is full, `400`/`500` on input/internal errors. |
+| `POST` | `/message/{connectionId}` | Backend sends a message to a specific client. Body is opaque (delivered to the WebSocket as-is). Returns `204` once the message is written to the client's WebSocket. Otherwise: `410` if the connection doesn't exist, or doesn't any more, or didn't finish establishing within `WSGW_REGISTRATION_WAIT_TIMEOUT`; `413` if the body is larger than `WSGW_MAX_PUSH_BYTES`; `429` if the connection's send path didn't free up within `WSGW_SEND_LOCK_TIMEOUT`; `503` with `Retry-After` while wsgw sheds the pushes to a connection that had too many `429`s; `502` if the write to the client failed, and the connection is then closed; `400`/`500` on input/internal errors. See [Backpressure on pushes](#backpressure-on-pushes). |
 | `POST` | `/disconnect/{connectionId}` | Backend closes a client's connection. The WebSocket is closed normally, and the backend then gets `POST /ws/disconnected/{id}` as when the client closes it. Returns `204`, also when the connection doesn't exist. |
 | `GET`  | `/app-info` | Build/version info. |
 
@@ -74,7 +74,7 @@ The backend must serve three endpoints under whatever base URL is configured via
 - **Connection ID** — a path parameter on every wsgw↔backend leg (`/ws/connect/{id}`, `/ws/message/{id}`, `/ws/disconnected/{id}`), just as on the backend→wsgw leg (`/message/{id}`). It is never carried in a header on these legs.
 - **`Authorization`** — passed through from the client's `GET /connect` to the backend's `GET /ws/connect/{id}` unchanged. wsgw does no auth itself.
 - **`X-WSGW-CONNECTION-ID`** — set by wsgw only on the `GET /connect` response to the client (the 101 handshake), when `WSGW_ACK_NEW_CONN_WITH_CONN_ID=true`. Carries the gateway-assigned connection ID for clients that need it for out-of-band correlation. Note that browsers cannot read headers on the 101 handshake response; this is intended for native/non-browser clients.
-- **Per-connection rate limiting** — incoming client frames are rate-limited at 1 msg / 100 ms with a burst of 8, with a 1024-message buffer. Sustained overload causes the backend's `POST /message/{id}` to receive `503`.
+- **A push for a connection that is still being established** — the backend learns of a connection at `GET /ws/connect/{id}`, before the client has its WebSocket. A push it sends in between waits for the WebSocket, for at most `WSGW_REGISTRATION_WAIT_TIMEOUT`, and is then delivered. If that time runs out, the push gets `410`, and the connection is closed with `1013` (try again later) as soon as its WebSocket is accepted.
 
 ## Configuration
 
@@ -87,6 +87,11 @@ All configuration is via environment variables, prefixed `WSGW_`.
 | `WSGW_APP_BASE_URL` | — | Base URL of the backend (e.g. `http://app:8080`). **Required.** |
 | `WSGW_MAX_IDLE_APP_CONNS` | `1024` | Idle HTTP/1.1 connections to the backend kept for reuse, per wsgw instance. See [Tuning](#tuning). |
 | `WSGW_MAX_PUSH_BYTES` | `262144` (256 KiB) | Largest body accepted on `POST /message/{id}`. A larger one is refused with `413`. |
+| `WSGW_REGISTRATION_WAIT_TIMEOUT` | `PT10S` | How long a push waits for its connection to finish establishing. |
+| `WSGW_SEND_LOCK_TIMEOUT` | `PT10S` | How long a push waits for the connection's send path to free up, before it gets `429`. |
+| `WSGW_SEND_LOCK_TIMEOUT_COUNT_WINDOW` | `PT30S` | Send-lock timeouts are counted per connection, in consecutive windows of this length. |
+| `WSGW_SEND_LOCK_TIMEOUTS_PREEMPT_THRESHOLD` | `3` | More send-lock timeouts than this in one window make wsgw shed the pushes to the connection with `503`... |
+| `WSGW_SEND_LOCK_TIMEOUT_PREEMPT_HOLD_DOWN` | `PT30S` | ...for this long. `Retry-After` is the time left, jittered down to as little as half of it. |
 | `WSGW_ACK_NEW_CONN_WITH_CONN_ID` | `false` | Return the connection ID as the `X-WSGW-CONNECTION-ID` header on the `GET /connect` response. |
 | `WSGW_LOAD_BALANCER_ADDRESS` | `""` | Allowed `Origin` for the WS handshake. *Slated for removal.* |
 | `WSGW_OTLP_ENDPOINT` | `""` | OTLP/HTTP exporter endpoint for traces & metrics. Empty disables OTel export. |
@@ -129,9 +134,23 @@ What they tell:
 
 The pushes (`POST /message/{connectionId}`) are usually the busiest direction, and the same holds for the backend's HTTP client. It needs at least as many idle connections to wsgw as it sends pushes at once, and an idle timeout shorter than wsgw's 90 seconds. wsgw can't see that pool. The backend has to watch it, as the [e2e test app](test/e2e/README.md#connection-pool-to-wsgw) does with the same metrics.
 
-### A fixed limit worth watching
+### Backpressure on pushes
 
-`wsgw_push_attempts_total{outcome="overload"}` counts the pushes that got a `503` (with `Retry-After: 1`) because the connection's queue of 1024 messages was full. No setting changes this: the client, or its network, doesn't keep up with what the backend sends it.
+wsgw writes a push to the client's WebSocket while the backend waits for the answer, one push at a time per connection. A client that doesn't keep up, or its network, makes the pushes to it wait. The settings and metrics have the names of the [Java version](https://github.com/pdkovacs/wsgw-jakarta), whose `docs/backpressure.md` specifies them.
+
+- A push that waits more than `WSGW_SEND_LOCK_TIMEOUT` for the pushes ahead of it gets `429`. The backend can send it again later.
+- More than `WSGW_SEND_LOCK_TIMEOUTS_PREEMPT_THRESHOLD` of those within `WSGW_SEND_LOCK_TIMEOUT_COUNT_WINDOW` make wsgw refuse the pushes to that connection with `503` and `Retry-After`, at once, for `WSGW_SEND_LOCK_TIMEOUT_PREEMPT_HOLD_DOWN`. This gives the client time to catch up, and costs only the pushes addressed to it.
+- A write that takes more than 20 seconds fails: the push gets `502`, and the connection is closed.
+
+Durations are ISO-8601, as Java reads them (`PT10S`, `PT0.5S`), or in Go's format (`10s`, `500ms`).
+
+To watch:
+
+- `wsgw_push_duration_seconds`: how long wsgw takes to answer a push, by `status`.
+- `wsgw_send_lock_wait_seconds`: how long pushes wait for the ones ahead of them. It grows before the `429`s start.
+- `wsgw_send_lock_timeouts_total`: the `429`s.
+- `wsgw_push_attempts_total`, by `outcome`: `delivered`, `gone`, `send_lock_timeout`, `shed` (the `503`s), `write_error`, and `canceled` when the backend stopped waiting.
+- `wsgw_registration_waits_total`: connections a push had to wait for. A benign race. `wsgw_registration_timeouts_total`: connections given up on, because they took too long to establish.
 
 ## Observability
 

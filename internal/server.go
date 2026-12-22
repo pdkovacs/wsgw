@@ -118,7 +118,7 @@ func createWsgwRequestHandler(configuration config.Config, createConnectionId fu
 		c.JSON(200, version_info.GetVersionInfo(config.GetVersionData()))
 	})
 
-	wsConns := newWsConnections()
+	wsConns := newWsConnections(configuration.Push)
 
 	appUrls := &appURLs{
 		baseUrl: configuration.AppBaseUrl,

@@ -1,7 +1,7 @@
 # Port the backpressure handling from wsgw-jakarta
 
 Plan, 2026-12-20. Written for a new session, from a comparison of the two gateways made while working on
-`wsgw-jakarta`. **In progress**: decisions taken on 2026-12-21 (see [Decisions](#decisions)), stage 1 done (see
+`wsgw-jakarta`. **In progress**: decisions taken on 2026-12-21 (see [Decisions](#decisions)), stages 1 and 2 done (see
 [Progress](#progress)).
 
 ## Why
@@ -159,31 +159,52 @@ Java tests: `RelayIT`, `RetryBudgetTest`, `ConnectPhaseTimeoutTest`.
   `TestAppClosesAnUnknownConnection`, `TestPushAtTheSizeLimit`, `TestPushAboveTheSizeLimit`. The mock app's calls are
   now read under a lock: polling them raced with the handlers.
 
-### Stage 2: how decisions 3 and 4 map onto Go
+### Stage 2: done on 2026-12-21
 
-A sketch, to be checked before the code:
+As sketched, with the 404-or-410 question answered 410 at once:
 
-- **The send lock**: a channel of capacity 1 per connection, so that taking it can time out (`select` with a timer).
-  A push takes it, writes during the request (with the write timeout the loop uses now, 5 s), and answers 204 when the
-  frame is written. `sendLockTimeout` (`WSGW_SEND_LOCK_TIMEOUT`, 10 s) expired → 429. Write error → 502, and the
-  connection is closed, as now.
-- **The queue (`fromApp`) goes away**, with its 503 and the `outcome="overload"` of `wsgw.push.attempts`. The loop's
-  other writer, the error text for a refused frame, takes the same lock (stage 4 decides whether it stays at all).
-- **The breaker per connection**, checked first: 3 timeouts within 30 s → 503 for 30 s, `Retry-After` the jittered
-  remaining time. Dies with the connection.
-- **The registration gate (decision 4)**, done the Go way: put the connection in the map *before* calling the app's
-  `GET /ws/connect/{id}`, in a pending state, and mark it ready after `Accept`. A push to a pending connection waits
-  for it, up to `registrationWaitTimeout` (10 s), and is counted in `wsgw.registration.waits`. The app can't know an
-  id that isn't in the map yet, so the window is closed and the gate is only the wait. If the app refuses, or `Accept`
-  fails, the connection leaves the map, and the waiting push gets 410. If the wait times out (a client that doesn't
-  read the 101), the connection is flagged, counted in `wsgw.registration.timeouts`, and closed with 1013 when
-  `Accept` returns.
-- **Unknown connection: 404 or 410?** The contract says 410 when the addressed connection no longer exists. Go
-  answers 404 for any unknown id, and the Go e2e app forgets a connection on 404 only. Java waits for an unknown id,
-  because it can't tell "not yet" from "never"; with the connection registered before the app hears of it, Go can, at
-  once. Proposal: 410 for an unknown id, without waiting, and the Go e2e app forgets the connection on 404 or 410.
-- **Metrics**, with Java's names: `wsgw.push.duration` (by `status`), `wsgw.push.inflight`, `wsgw.send_lock.wait`,
-  `wsgw.send_lock.timeouts`, `wsgw.registration.waits`, `wsgw.registration.timeouts`.
+- **The registration gate, the Go way**: `connectHandler` puts the connection in the registry (`register`) before it
+  calls the app's `GET /ws/connect/{id}`, and opens it (`open`) once `Accept` has returned. A push in
+  between waits for it, up to `WSGW_REGISTRATION_WAIT_TIMEOUT`. If the app refuses, or `Accept` fails, the connection
+  is removed and the waiting pushes get 410. If the wait times out, the connection is flagged, and closed with 1013
+  once it is accepted. As the app can't know an id that isn't in the registry, an unknown id is gone for good: 410 at
+  once, without waiting. In the code, a connection is *connecting*, then *open*, where Java says *awaiting
+  registration* and *registered*: in Go it is in the registry from the start. The setting and the metrics keep Java's
+  names.
+- **The send lock**: a channel of one per connection. A push is written during the request, and answered 204 once it
+  is written. 429 after `WSGW_SEND_LOCK_TIMEOUT`; 502 if the write fails, and the connection is closed.
+- **The breaker per connection** (`internal/circuit_breaker.go`, a port of Java's), consulted first: 503 with the
+  jittered remaining hold-down as `Retry-After`.
+- **The queue (`fromApp`) is gone**, and with it `outcome="overload"`. The error text for a refused frame takes the
+  send lock too, and is dropped if it times out (stage 4 decides whether it stays at all).
+- **Settings** with Java's names and defaults, in `config.PushSettings`. Durations are read as ISO-8601, as Java does
+  (`PT10S`), or in Go's format (`10s`).
+- **Metrics** with Java's names, units and buckets: `wsgw.push.duration` (by `status`), `wsgw.push.inflight`,
+  `wsgw.send_lock.wait`, `wsgw.send_lock.timeouts` (`flow=push`, `site=gw_to_client`), `wsgw.registration.waits` and
+  `wsgw.registration.timeouts` (`flow=connect`, `site=registration`). `wsgw.push.attempts` stays, with the outcomes
+  `delivered`, `gone`, `shed`, `send_lock_timeout`, `write_error` and `canceled`.
+- **The Go e2e app** forgets a connection on 410, as on 404.
+
+Where Go differs from Java, on purpose:
+
+- **The write has a time limit, 20 s** (`defaultClientWriteTimeout`): Tomcat's default for a blocking send, which Java
+  has without setting it. It was 5 s, which is shorter than the send-lock timeout: a stalled client would have been
+  disconnected before any push got a 429. A push's write isn't canceled with its request either: coder/websocket
+  closes the connection when a write is canceled.
+- **`Retry-After` is rounded up, and at least 1.** Java truncates to whole seconds, so it can send 0.
+- **Waits are counted when the connection opens**, once per connection that a push waited for. Java counts them after the
+  push that waited is written.
+
+Not ported: the `wsgw.connections{state}` gauge (Go has `wsgw.active_connections`), and `Retry-After` on 429, which
+Java doesn't send either (marked partial there).
+
+Noticed, not changed: when `Accept` fails, the app isn't sent `POST /ws/disconnected/{id}` for the connection it
+accepted.
+
+Tests: `internal/ws_test.go` (written before the answer; 429; the breaker's 503 and `Retry-After`, per connection; the
+gate's wait, timeout, removal; unknown id; write error; disconnect), `internal/circuit_breaker_test.go`,
+`internal/config/config_test.go`, and `TestPushBeforeTheWebSocketIsAccepted` in the integration suite, where the mock
+app pushes before it answers the connect.
 
 ## Afterwards: the cross test
 

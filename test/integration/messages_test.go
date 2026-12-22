@@ -14,6 +14,7 @@ import (
 	"wsgw/pkgs/logging"
 	"wsgw/test/mockapp"
 
+	"github.com/coder/websocket"
 	"github.com/rs/xid"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/suite"
@@ -309,4 +310,33 @@ func pushBody(message string, lengthAnnounced bool) io.Reader {
 		return strings.NewReader(message)
 	}
 	return io.MultiReader(strings.NewReader(message))
+}
+
+// A push for a connection that the app has heard of, but whose WebSocket isn't accepted yet, waits for it and is
+// delivered.
+func (s *sendMessageTestSuite) TestPushBeforeTheWebSocketIsAccepted() {
+	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
+	defer cancel()
+
+	s.connIdGenerator = func() wsgw.ConnectionID {
+		return wsgw.CreateID(ctx)
+	}
+
+	msgFromAppChan := make(chan string, 1)
+	client := NewClient(s.wsgwServerName, msgFromAppChan)
+	_, err := client.connect(ctx, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": []string{mockapp.PushOnConnectCredential}},
+	})
+	s.Require().NoError(err)
+	s.mockApp.On(mockapp.MockMethodDisconnected, client.connectionId)
+
+	select {
+	case msg := <-msgFromAppChan:
+		s.Equal(mockapp.WelcomeMessage, msg)
+	case <-time.After(5 * time.Second):
+		s.Fail("the push sent before the WebSocket was accepted wasn't delivered")
+	}
+
+	_ = client.disconnect(ctx)
+	<-s.mockApp.OnDisconnect(client.connectionId)
 }

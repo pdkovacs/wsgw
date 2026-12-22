@@ -115,9 +115,10 @@ func SendMessage(ctx context.Context, httpClient http.Client, wsgwUrl string, us
 		}()
 
 		if response.StatusCode != http.StatusNoContent {
-			if response.StatusCode == http.StatusNotFound {
+			// 410 from a gateway that follows the backpressure contract, 404 from an older one
+			if response.StatusCode == http.StatusGone || response.StatusCode == http.StatusNotFound {
 				discardConnId(connId)
-				logger.Debug().Str("connId", connId).Msg("404: discarding ws connection reference")
+				logger.Debug().Str("connId", connId).Int("status", response.StatusCode).Msg("connection gone: discarding ws connection reference")
 				deviceSpan.End()
 
 				continue

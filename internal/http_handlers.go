@@ -112,10 +112,9 @@ func isSuccess(statusCode int) bool {
 }
 
 // Relays the connection request to the backend's `GET /ws/connect/{connectionId}` endpoint.
-func handleClientConnecting(requestCtx context.Context, r *http.Request, createConnectionId func(ctx context.Context) ConnectionID, appUrls applicationURLs) (*appConnection, error) {
+func handleClientConnecting(requestCtx context.Context, r *http.Request, connId ConnectionID, appUrls applicationURLs) (*appConnection, error) {
 	logger := zerolog.Ctx(r.Context()).With().Logger()
 
-	connId := createConnectionId(r.Context())
 	urlPath := appUrls.connecting(connId)
 
 	response, result, err := sendRequestToApp(requestCtx, http.MethodGet, urlPath, nil, r)
@@ -230,7 +229,12 @@ func connectHandler(
 		requestContext, span := tracer.Start(requestContext, "new-ws-connection")
 		defer span.End()
 
-		appConn, clientConnectErr := handleClientConnecting(requestContext, g.Request, createConnectionId, appUrls)
+		// In the registry before the app learns of the id, so that a push for it waits for the WebSocket instead of
+		// finding nothing.
+		conn := ws.register(createConnectionId(requestContext))
+		defer ws.remove(conn)
+
+		appConn, clientConnectErr := handleClientConnecting(requestContext, g.Request, conn.id, appUrls)
 
 		if clientConnectErr != nil {
 			switch clientConnectErr {
@@ -266,12 +270,16 @@ func connectHandler(
 			clientDisconnectCtx, clientDisconnectSpan := tracer.Start(requestContext, "new-ws-disconnect")
 			defer clientDisconnectSpan.End()
 
-			wsConn.Close(websocket.StatusNormalClosure, "")
+			if errors.Is(wsClosedError, errOpenedTooLate) {
+				wsConn.Close(websocket.StatusTryAgainLater, "registration too late")
+			} else {
+				wsConn.Close(websocket.StatusNormalClosure, "")
+			}
 
 			handleClientDisconnected(clientDisconnectCtx, appUrls, stripWSUpgradeHeaders(g.Request.Header), appConn, logger)
 
 			if wsClosedError != nil {
-				if errors.Is(wsClosedError, context.Canceled) {
+				if errors.Is(wsClosedError, context.Canceled) || errors.Is(wsClosedError, errOpenedTooLate) {
 					return // Done
 				}
 
@@ -284,9 +292,14 @@ func connectHandler(
 			}
 		}()
 
-		logger.Debug().Msg("websocket message processing about to start...")
+		if wsClosedError = ws.open(requestContext, conn, &wsIOAdapter{wsConn}); wsClosedError != nil {
+			logger.Info().Err(wsClosedError).Msg("the connection couldn't be opened")
+			return
+		}
 
-		wsClosedError = ws.processMessages(requestContext, appConn.id, &wsIOAdapter{wsConn}, handleClientMessage(g, appConn, appUrls.message(appConn.id))) // we block here until Error or Done
+		logger.Debug().Msg("connection open, websocket message processing about to start...")
+
+		wsClosedError = ws.processMessages(requestContext, conn, handleClientMessage(g, appConn, appUrls.message(appConn.id))) // we block here until Error or Done
 
 		logger.Debug().Msgf("websocket message processing finished with %v", wsClosedError)
 	}
@@ -296,6 +309,9 @@ func pushHandler(ws *wsConnections, maxPushBytes int) gin.HandlerFunc {
 	return func(g *gin.Context) {
 		logger := zerolog.Ctx(g.Request.Context()).With().Logger()
 		logger.Debug().Msg("BEGIN")
+
+		pushFinished := ws.pushStarted(g.Request.Context())
+		defer func() { pushFinished(g.Writer.Status()) }()
 
 		requestContext := g.Request.Context()
 		tracer := otel.Tracer(config.OtelScope)
@@ -343,14 +359,24 @@ func pushHandler(ws *wsConnections, maxPushBytes int) gin.HandlerFunc {
 		errPush := ws.push(requestContext, bodyAsString, ConnectionID(connectionIdStr))
 		var oload loadmanagement.OverloadError
 		if errors.As(errPush, &oload) {
-			logger.Error().Err(errPush).Str("connectionIdStr", connectionIdStr).Msgf("failed to push to connection")
+			logger.Info().Err(errPush).Msg("shedding the pushes to the connection")
 			g.Header("Retry-After", retryAfterSeconds(oload.RetryAfter))
 			g.AbortWithStatus(http.StatusServiceUnavailable)
 			return
 		}
-		if errPush == errConnectionNotFound {
-			logger.Info().Msg("ws connection not found")
-			g.AbortWithStatus(http.StatusNotFound)
+		if errors.Is(errPush, errConnectionGone) {
+			logger.Info().Msg("ws connection gone")
+			g.AbortWithStatus(http.StatusGone)
+			return
+		}
+		if errors.Is(errPush, errSendLockTimeout) {
+			logger.Info().Msg("the connection's send path didn't free up in time")
+			g.AbortWithStatus(http.StatusTooManyRequests)
+			return
+		}
+		if errors.Is(errPush, errClientWrite) {
+			logger.Error().Err(errPush).Msg("failed to write to the client")
+			g.AbortWithStatus(http.StatusBadGateway)
 			return
 		}
 		if errPush != nil {

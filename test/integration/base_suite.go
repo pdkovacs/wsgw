@@ -26,6 +26,8 @@ type baseTestSuite struct {
 	wsGateway       *wsgw.Server
 	mockApp         mockapp.MockApp
 	connIdGenerator func() wsgw.ConnectionID
+	// pushSettings are the gateway's. A suite may change them before it is run.
+	pushSettings config.PushSettings
 	// Fall-back connection-id in case no generator is specified to be used in strictly sequential test cases
 	// testing in isolation the connection setup itself
 	nextConnId wsgw.ConnectionID
@@ -33,7 +35,8 @@ type baseTestSuite struct {
 
 func NewBaseTestSuite(ctx context.Context) *baseTestSuite {
 	return &baseTestSuite{
-		ctx: ctx,
+		ctx:          ctx,
+		pushSettings: config.DefaultPushSettings,
 	}
 }
 
@@ -64,6 +67,7 @@ func (s *baseTestSuite) SetupSuite() {
 		AppBaseUrl:           fmt.Sprintf("http://%s", s.mockApp.GetAppAddress()),
 		MaxIdleAppConns:      config.DefaultMaxIdleAppConns,
 		MaxPushBytes:         config.DefaultMaxPushBytes,
+		Push:                 s.pushSettings,
 		AckNewConnWithConnId: true,
 		LoadBalancerAddress:  "",
 	}
