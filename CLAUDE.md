@@ -63,6 +63,6 @@ Tests require a `.test-env` file for environment configuration (see taskfile.yam
 The unit tests and the integration tests live in `internal/`, the end-to-end tests in `test/e2e/`:
 
 - **Unit tests** are in `package wsgw`.
-- **Integration tests** are in `package wsgw_test`, in the files named `*_integration_test.go`. They use testify suites that spin up a real WSGW server instance alongside a mock backend app (`test/mockapp/`). The unexported names they need are exposed in `internal/export_test.go`.
+- **Integration tests** are in `package wsgw_test`, in the files named `*_integration_test.go`. Their helpers are in `integration_*_test.go`. They use testify suites that spin up a real WSGW server instance alongside a mock backend app (`test/mockapp/`). The unexported names they need are exposed in `internal/export_test.go`.
 
 Tests must run with `-parallel 1` for isolation. Suite names: `TestConnectingTestSuite`, `TestSendMessageTestSuite`, `TestOpenedTooLateTestSuite`.

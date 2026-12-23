@@ -62,18 +62,8 @@ func (s *baseTestSuite) SetupSuite() {
 
 	s.startMockApp()
 
-	configuration := config.Config{
-		ServerHost:           "localhost",
-		ServerPort:           0,
-		AppBaseUrl:           fmt.Sprintf("http://%s", s.mockApp.GetAppAddress()),
-		MaxIdleAppConns:      config.DefaultMaxIdleAppConns,
-		MaxPushBytes:         config.DefaultMaxPushBytes,
-		Push:                 s.pushSettings,
-		Connect:              config.DefaultConnectSettings,
-		Relay:                config.DefaultRelaySettings,
-		AckNewConnWithConnId: true,
-		LoadBalancerAddress:  "",
-	}
+	configuration := defaultConfiguration(fmt.Sprintf("http://%s", s.mockApp.GetAppAddress()))
+	configuration.Push = s.pushSettings
 
 	server := wsgw.NewServer(
 		configuration,

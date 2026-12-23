@@ -34,7 +34,11 @@ func NewServer(
 
 // SetupAndStart sets up and starts server.
 func (s *Server) SetupAndStart(serverCtx context.Context, configuration config.Config, ready func(ctx context.Context, port int, stop func(ctx context.Context) error)) error {
-	r := createWsgwRequestHandler(configuration, s.createConnectionId)
+	app, err := appclient.NewPooled(configuration.AppBaseUrl, configuration.MaxIdleAppConns)
+	if err != nil {
+		panic(err)
+	}
+	r := createWsgwRequestHandler(configuration, app, s.createConnectionId)
 	return s.start(serverCtx, configuration, r, ready)
 }
 
@@ -98,12 +102,7 @@ func (s *Server) stop(ctx context.Context) error {
 	return shutdownErr
 }
 
-func createWsgwRequestHandler(configuration config.Config, createConnectionId func(ctx context.Context) contract.ConnectionID) *gin.Engine {
-	app, err := appclient.NewPooled(configuration.AppBaseUrl, configuration.MaxIdleAppConns)
-	if err != nil {
-		panic(err)
-	}
-
+func createWsgwRequestHandler(configuration config.Config, app *appclient.Client, createConnectionId func(ctx context.Context) contract.ConnectionID) *gin.Engine {
 	rootEngine := gin.Default()
 
 	rootEngine.Use(logging.RequestLogger("websocketGatewayServer"))

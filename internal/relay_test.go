@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -50,6 +51,15 @@ type relayFixture struct {
 	mux sync.Mutex
 	// stalls has a channel for each connection whose messages the app holds back until the channel is closed.
 	stalls map[string]chan struct{}
+}
+
+// withMetricReader makes the meters created from here on readable by the test.
+func withMetricReader(t *testing.T) *sdkmetric.ManualReader {
+	reader := sdkmetric.NewManualReader()
+	previous := otel.GetMeterProvider()
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	t.Cleanup(func() { otel.SetMeterProvider(previous) })
+	return reader
 }
 
 const disconnectedNotice = "disconnected"
@@ -97,7 +107,7 @@ func newRelayFixtureWithClient(t *testing.T, settings config.RelaySettings, http
 		defer handlers.Done()
 		g.Next()
 	})
-	engine.GET(contract.ConnectPath, connectHandler(app, ws, newConnectAdmission(testConnectSettings),
+	engine.GET(contract.ConnectPath, connectHandler(app, ws, newConnectAdmission(config.DefaultConnectSettings),
 		newRelays(settings, app), "", func(context.Context) contract.ConnectionID {
 			return contract.ConnectionID(fmt.Sprintf("conn-%d", lastId.Add(1)))
 		}, true))

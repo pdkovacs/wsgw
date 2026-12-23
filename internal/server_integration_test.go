@@ -8,20 +8,13 @@ import (
 	"testing"
 	"time"
 	wsgw "wsgw/internal"
-	"wsgw/internal/config"
 
 	"github.com/stretchr/testify/require"
 )
 
 // The stop function that ready gets ends the server: SetupAndStart returns, and nothing listens on the port any more.
 func TestStopEndsTheServer(t *testing.T) {
-	configuration := config.Config{
-		ServerHost:      "localhost",
-		MaxIdleAppConns: config.DefaultMaxIdleAppConns,
-		Push:            config.DefaultPushSettings,
-		Connect:         config.DefaultConnectSettings,
-		Relay:           config.DefaultRelaySettings,
-	}
+	configuration := defaultConfiguration("")
 	type running struct {
 		address string
 		stop    func(context.Context) error
