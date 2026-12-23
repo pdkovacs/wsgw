@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"time"
+	"wsgw/internal/appclient"
 	"wsgw/internal/config"
 	"wsgw/pkgs/monitoring"
 
@@ -20,16 +21,6 @@ const admissionQuantile = 0.9
 
 // The CONNECT flow's outbound hop: the app's answer to a connect.
 var connectOutboundHop = []attribute.KeyValue{attribute.String("flow", "connect"), attribute.String("site", "gw_to_app")}
-
-// timeoutPhase is the phase of an exchange with the app that a timeout ended in.
-type timeoutPhase string
-
-const (
-	// phaseConnect: the HTTP connection to the app was not established in time, so the app wasn't reached at all.
-	phaseConnect timeoutPhase = "connect"
-	// phaseResponse: the app was reached, and didn't answer in time.
-	phaseResponse timeoutPhase = "response"
-)
 
 type connectMetrics struct {
 	latency  metric.Float64Histogram
@@ -129,7 +120,7 @@ func (a *connectAdmission) answered(ctx context.Context, latency time.Duration) 
 
 // timedOut records a connect that the app didn't answer within the connect-wait timeout. It burned the whole wait, so
 // it is a latency sample too: the timeouts are the slow tail.
-func (a *connectAdmission) timedOut(ctx context.Context, latency time.Duration, phase timeoutPhase) {
+func (a *connectAdmission) timedOut(ctx context.Context, latency time.Duration, phase appclient.Phase) {
 	a.answered(ctx, latency)
 	a.metrics.timeouts.Add(ctx, 1, metric.WithAttributes(append(connectOutboundHop, attribute.String("phase", string(phase)))...))
 	a.breaker.increment()

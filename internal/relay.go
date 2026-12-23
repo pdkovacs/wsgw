@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"sync"
 	"time"
+	"wsgw/internal/appclient"
 	"wsgw/internal/config"
 	"wsgw/pkgs/monitoring"
 
@@ -99,6 +100,7 @@ func newRelayMetrics(countByFill func() map[string]int64) relayMetrics {
 // relays has what the relays of all connections share.
 type relays struct {
 	settings config.RelaySettings
+	app      *appclient.Client
 	appUrls  applicationURLs
 	budget   *retryBudget
 	metrics  relayMetrics
@@ -107,9 +109,10 @@ type relays struct {
 	active    map[*relay]struct{}
 }
 
-func newRelays(settings config.RelaySettings, appUrls applicationURLs) *relays {
+func newRelays(settings config.RelaySettings, app *appclient.Client, appUrls applicationURLs) *relays {
 	rs := &relays{
 		settings: settings,
+		app:      app,
 		appUrls:  appUrls,
 		budget:   newRetryBudget(settings.RelayRetryBudget, settings.RelayRetryBudgetWindow),
 		active:   make(map[*relay]struct{}),
@@ -228,24 +231,24 @@ func (r *relay) sendToApp(ctx context.Context, url string, body *string) {
 		r.budget.recordAttempt()
 
 		start := time.Now()
-		status, err := sendRequestToApp(ctx, http.MethodPost, url, body, r.clientHeader, r.settings.RelayResponseTimeout)
+		status, err := r.app.Send(ctx, http.MethodPost, url, body, r.clientHeader, r.settings.RelayResponseTimeout)
 		latency := time.Since(start).Seconds()
 
-		var timeout appTimeoutError
+		var timeout appclient.TimeoutError
 		switch {
-		case err == nil && isSuccess(status):
-			r.metrics.latency.Record(ctx, latency, withTag(relayOutboundHop, "phase", string(phaseResponse)))
+		case err == nil && appclient.IsSuccess(status):
+			r.metrics.latency.Record(ctx, latency, withTag(relayOutboundHop, "phase", string(appclient.PhaseResponse)))
 			return
 		case err == nil:
 			r.metrics.failures.Add(ctx, 1, withTag(relayOutboundHop, "reason", failureReason(status)))
 			logger.Error().Int("status", status).Msg("the app refused a relayed request")
 			return
 		case errors.As(err, &timeout):
-			r.metrics.latency.Record(ctx, latency, withTag(relayOutboundHop, "phase", string(timeout.phase)))
+			r.metrics.latency.Record(ctx, latency, withTag(relayOutboundHop, "phase", string(timeout.Phase)))
 		case ctx.Err() != nil:
 			logger.Info().Err(ctx.Err()).Msg("gave up a relayed request: the gateway is stopping")
 			return
-		case errors.Is(err, errAppUnreachable):
+		case errors.Is(err, appclient.ErrUnreachable):
 			r.metrics.failures.Add(ctx, 1, withTag(relayOutboundHop, "reason", "unreachable"))
 			logger.Warn().Err(errors.Unwrap(err)).Msg("dropped a relayed request: the app can't be reached")
 			return

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+	"wsgw/internal/appclient"
 	"wsgw/internal/config"
 	"wsgw/pkgs/logging"
 	"wsgw/pkgs/monitoring"
@@ -107,7 +108,10 @@ func (s *Server) stop(ctx context.Context) error {
 }
 
 func createWsgwRequestHandler(configuration config.Config, createConnectionId func(ctx context.Context) ConnectionID) *gin.Engine {
-	configureAppHTTPClient(configuration.MaxIdleAppConns)
+	app, err := appclient.NewPooled(configuration.MaxIdleAppConns)
+	if err != nil {
+		panic(err)
+	}
 
 	rootEngine := gin.Default()
 
@@ -131,10 +135,11 @@ func createWsgwRequestHandler(configuration config.Config, createConnectionId fu
 	rootEngine.GET(
 		string(ConnectPath),
 		connectHandler(
+			app,
 			appUrls,
 			wsConns,
 			connectAdmission,
-			newRelays(configuration.Relay, appUrls),
+			newRelays(configuration.Relay, app, appUrls),
 			configuration.LoadBalancerAddress,
 			createConnectionId,
 			configuration.AckNewConnWithConnId,

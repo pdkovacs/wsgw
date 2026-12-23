@@ -140,7 +140,7 @@ Java tests: `RelayIT`, `RetryBudgetTest`, `ConnectPhaseTimeoutTest`.
 
 ### Stage 1: done on 2026-12-21
 
-- **Any 2xx from the app** (`isSuccess` in `internal/http_handlers.go`), on all three legs. A 204 to a relayed frame no
+- **Any 2xx from the app** (`IsSuccess` in `internal/appclient/client.go`), on all three legs. A 204 to a relayed frame no
   longer sends an error text to the client.
 - **The connect's failures, as in Java**: 502 when the app can't be reached or answers neither a 2xx nor a 401 (before,
   an unreachable app gave 500, and any other answer gave nothing at all: gin's default 200, without the upgrade).

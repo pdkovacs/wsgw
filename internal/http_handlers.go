@@ -3,20 +3,14 @@ package wsgw
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
-	"net/http/httptrace"
 	"strconv"
-	"strings"
-	"sync/atomic"
 	"time"
+	"wsgw/internal/appclient"
 	"wsgw/internal/config"
-	"wsgw/pkgs/httppool"
 	loadmanagement "wsgw/pkgs/loadmanegement"
-	"wsgw/pkgs/monitoring"
 
 	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
@@ -64,79 +58,17 @@ type applicationURLs interface {
 	message(connId ConnectionID) string
 }
 
-const appRequestTimeout = 15 * time.Second
-
-var httpClient http.Client = http.Client{
-	Timeout: appRequestTimeout,
-}
-
-// configureAppHTTPClient sets up the client for the calls to the backend. It keeps up to maxIdleConns idle HTTP/1.1
-// connections for reuse, and reports the pool's metrics as wsgw.app.*.
-func configureAppHTTPClient(maxIdleConns int) {
-	client, err := httppool.NewClient(httppool.Options{
-		MaxIdleConns: maxIdleConns,
-		Timeout:      appRequestTimeout,
-		MetricPrefix: "wsgw.app",
-		OtelScope:    config.OtelScope,
-	})
-	if err != nil {
-		panic(fmt.Sprintf("failed to create the HTTP client for the backend: %v", err))
-	}
-	httpClient = *client
-}
-
-// stripWSUpgradeHeaders clones the client's headers and removes the hop-by-hop
-// WS upgrade headers, so that they aren't relayed to the backend: the WS upgrade
-// happens between the client and wsgw, not on the wsgw→backend leg, and a
-// backend reached over HTTPS may negotiate HTTP/2, which forbids them
-// (RFC 9113 §8.2.2).
-func stripWSUpgradeHeaders(h http.Header) http.Header {
-	cleaned := h.Clone()
-	for _, name := range []string{"Upgrade", "Connection", "Sec-Websocket-Key", "Sec-Websocket-Version", "Sec-Websocket-Extensions", "Sec-Websocket-Protocol"} {
-		cleaned.Del(name)
-	}
-	return cleaned
-}
-
-var errAppConnInternal = errors.New("internalError")
-var errAppUnreachable = errors.New("appUnreachable")
-var errAppTimeout = errors.New("appTimeout")
 var errAppConnAuthn = errors.New("authnError")
 var errAppConnAccepting = errors.New("appError")
-
-// appUnreachableError is errAppUnreachable, with what made the app unreachable. Its text is errAppUnreachable's alone.
-type appUnreachableError struct{ cause error }
-
-func (e appUnreachableError) Error() string        { return errAppUnreachable.Error() }
-func (e appUnreachableError) Is(target error) bool { return target == errAppUnreachable }
-func (e appUnreachableError) Unwrap() error        { return e.cause }
-
-// appTimeoutError is errAppTimeout, with the phase of the exchange that the timeout ended in.
-type appTimeoutError struct{ phase timeoutPhase }
-
-func (e appTimeoutError) Error() string        { return errAppTimeout.Error() }
-func (e appTimeoutError) Is(target error) bool { return target == errAppTimeout }
-
-// isTimeout tells whether the request to the app failed because its time ran out.
-func isTimeout(err error) bool {
-	var netErr net.Error
-	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
-}
-
-// isSuccess tells whether the app's answer means success: any 2xx does, so that the app can answer 204 when it has
-// nothing to return, or 200, as it likes.
-func isSuccess(statusCode int) bool {
-	return statusCode >= 200 && statusCode < 300
-}
 
 // Relays the connection request to the backend's `GET /ws/connect/{connectionId}` endpoint. It returns nil if the app
 // accepts the connection.
 //
-// The app has waitTimeout to answer, establishing the HTTP connection included; appTimeoutError when it doesn't.
-func relayConnectToApp(requestCtx context.Context, r *http.Request, connId ConnectionID, appUrls applicationURLs, waitTimeout time.Duration) error {
+// The app has waitTimeout to answer, establishing the HTTP connection included; appclient.TimeoutError when it doesn't.
+func relayConnectToApp(requestCtx context.Context, app *appclient.Client, r *http.Request, connId ConnectionID, appUrls applicationURLs, waitTimeout time.Duration) error {
 	logger := zerolog.Ctx(r.Context()).With().Logger()
 
-	status, err := sendRequestToApp(requestCtx, http.MethodGet, appUrls.connecting(connId), nil, r.Header, waitTimeout)
+	status, err := app.Send(requestCtx, http.MethodGet, appUrls.connecting(connId), nil, r.Header, waitTimeout)
 	if err != nil {
 		logger.Error().Err(err).AnErr("cause", errors.Unwrap(err)).Msg("failed to send request")
 		return err
@@ -147,7 +79,7 @@ func relayConnectToApp(requestCtx context.Context, r *http.Request, connId Conne
 		return errAppConnAuthn
 	}
 
-	if !isSuccess(status) {
+	if !appclient.IsSuccess(status) {
 		logger.Info().Msgf("Received status code %d", status)
 		return errAppConnAccepting
 	}
@@ -157,51 +89,10 @@ func relayConnectToApp(requestCtx context.Context, r *http.Request, connId Conne
 	return nil
 }
 
-// sendRequestToApp sends a request to the app with the client's headers, and returns the status of the answer. The app
-// has timeout to answer, establishing the HTTP connection included. The error is:
-//   - an appTimeoutError if it doesn't;
-//   - an appUnreachableError if there was no answer for any other reason, requestCtx being canceled included;
-//   - errAppConnInternal if there was nothing to send.
-func sendRequestToApp(requestCtx context.Context, method string, url string, body *string, clientHeader http.Header, timeout time.Duration) (status int, err error) {
-	ctx, cancel := context.WithTimeout(requestCtx, timeout)
-	defer cancel()
-	var connected atomic.Bool
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
-	})
-
-	var bodyReader io.Reader
-	if body != nil {
-		bodyReader = strings.NewReader(*body)
-	}
-
-	request, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
-	if err != nil {
-		zerolog.Ctx(requestCtx).Error().Err(err).Msg("failed to create request object")
-		return 0, errAppConnInternal
-	}
-	request.Header = stripWSUpgradeHeaders(clientHeader)
-
-	monitoring.InjectIntoHeader(ctx, request.Header)
-
-	response, err := httpClient.Do(request)
-	if err != nil {
-		// Not when the caller gave up: that is no timeout of the app's.
-		if isTimeout(err) && requestCtx.Err() == nil {
-			if connected.Load() {
-				return 0, appTimeoutError{phaseResponse}
-			}
-			return 0, appTimeoutError{phaseConnect}
-		}
-		return 0, appUnreachableError{err}
-	}
-	cleanupResponse(response)
-	return response.StatusCode, nil
-}
-
 // connectHandler calls `authenticateClient` if it is not `nil` to authenticate the client,
 // then notifies the application of the new WS connection
 func connectHandler(
+	app *appclient.Client,
 	appUrls applicationURLs,
 	ws *wsConnections,
 	admission *connectAdmission,
@@ -230,16 +121,16 @@ func connectHandler(
 		defer ws.remove(conn)
 
 		start := time.Now()
-		clientConnectErr := relayConnectToApp(requestContext, g.Request, conn.id, appUrls, admission.settings.ConnectWaitTimeout)
+		clientConnectErr := relayConnectToApp(requestContext, app, g.Request, conn.id, appUrls, admission.settings.ConnectWaitTimeout)
 		latency := time.Since(start)
 		admitted()
 
-		var timeout appTimeoutError
+		var timeout appclient.TimeoutError
 		switch {
 		case errors.As(clientConnectErr, &timeout):
-			zerolog.Ctx(g.Request.Context()).Info().Str("phase", string(timeout.phase)).Dur("latency", latency).Msg("the app didn't answer the connect in time")
-			admission.timedOut(requestContext, latency, timeout.phase)
-		case errors.Is(clientConnectErr, errAppUnreachable), errors.Is(clientConnectErr, errAppConnInternal):
+			zerolog.Ctx(g.Request.Context()).Info().Str("phase", string(timeout.Phase)).Dur("latency", latency).Msg("the app didn't answer the connect in time")
+			admission.timedOut(requestContext, latency, timeout.Phase)
+		case errors.Is(clientConnectErr, appclient.ErrUnreachable), errors.Is(clientConnectErr, appclient.ErrInternal):
 			// No answer from the app (refused, reset, unresolvable, or nothing sent): not a latency sample.
 		default:
 			admission.answered(requestContext, latency) // a refusal is an answer, too
@@ -247,9 +138,9 @@ func connectHandler(
 
 		if clientConnectErr != nil {
 			switch {
-			case errors.Is(clientConnectErr, errAppTimeout):
+			case errors.Is(clientConnectErr, appclient.ErrTimeout):
 				g.AbortWithStatus(http.StatusGatewayTimeout)
-			case errors.Is(clientConnectErr, errAppConnAccepting), errors.Is(clientConnectErr, errAppUnreachable):
+			case errors.Is(clientConnectErr, errAppConnAccepting), errors.Is(clientConnectErr, appclient.ErrUnreachable):
 				g.AbortWithStatus(http.StatusBadGateway)
 			case errors.Is(clientConnectErr, errAppConnAuthn):
 				g.AbortWithStatus(http.StatusUnauthorized)
@@ -432,9 +323,4 @@ func disconnectHandler(ws *wsConnections) gin.HandlerFunc {
 
 		g.Status(http.StatusNoContent)
 	}
-}
-
-func cleanupResponse(response *http.Response) {
-	_, _ = io.Copy(io.Discard, response.Body)
-	response.Body.Close()
 }

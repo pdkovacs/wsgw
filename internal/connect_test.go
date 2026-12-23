@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"wsgw/internal/appclient"
 	"wsgw/internal/config"
 
 	"github.com/gin-gonic/gin"
@@ -38,6 +39,11 @@ type connectFixture struct {
 }
 
 func newConnectFixture(t *testing.T, settings config.ConnectSettings, app http.HandlerFunc) *connectFixture {
+	return newConnectFixtureWithClient(t, settings, app, &http.Client{})
+}
+
+// newConnectFixtureWithClient returns a fixture whose gateway calls the app with httpClient.
+func newConnectFixtureWithClient(t *testing.T, settings config.ConnectSettings, app http.HandlerFunc, httpClient *http.Client) *connectFixture {
 	f := &connectFixture{
 		admission: newConnectAdmission(settings),
 		ws:        newTestConnections(testSettings),
@@ -49,18 +55,19 @@ func newConnectFixture(t *testing.T, settings config.ConnectSettings, app http.H
 		app(w, r)
 	}))
 	t.Cleanup(appServer.Close)
-	f.gateway = newGateway(t, appServer.URL, f)
+	f.gateway = newGateway(t, appServer.URL, httpClient, f)
 	// Cleanups run last first: this ends the gateway's calls to a slow app, so that the gateway can shut down.
 	t.Cleanup(appServer.CloseClientConnections)
 	return f
 }
 
-func newGateway(t *testing.T, appUrl string, f *connectFixture) *httptest.Server {
+func newGateway(t *testing.T, appUrl string, httpClient *http.Client, f *connectFixture) *httptest.Server {
 	var lastId atomic.Int64
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
+	app := appclient.New(httpClient)
 	appUrls := &appURLs{baseUrl: appUrl}
-	engine.GET(string(ConnectPath), connectHandler(appUrls, f.ws, f.admission, newRelays(config.DefaultRelaySettings, appUrls), "", func(context.Context) ConnectionID {
+	engine.GET(string(ConnectPath), connectHandler(app, appUrls, f.ws, f.admission, newRelays(config.DefaultRelaySettings, app, appUrls), "", func(context.Context) ConnectionID {
 		return ConnectionID(fmt.Sprintf("conn-%d", lastId.Add(1)))
 	}, false))
 	gateway := httptest.NewServer(engine)
@@ -144,16 +151,14 @@ func TestConnectTheAppDoesntAnswerInTime(t *testing.T) {
 // A connection to the app that isn't established within the connect-wait timeout is a timeout in the connect phase.
 func TestConnectTheAppCantBeReachedInTime(t *testing.T) {
 	reader := withMetricReader(t)
-	f := newConnectFixture(t, testConnectSettings, slowApp(t, 0))
-	previous := httpClient
-	t.Cleanup(func() { httpClient = previous })
-	httpClient = http.Client{Transport: &http.Transport{
+	httpClient := &http.Client{Transport: &http.Transport{
 		// A dial that never completes, as to a blackholed address
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		},
 	}}
+	f := newConnectFixtureWithClient(t, testConnectSettings, slowApp(t, 0), httpClient)
 
 	require.Equal(t, http.StatusGatewayTimeout, f.connect(t).StatusCode)
 	require.Equal(t, map[string]int64{"connect": 1}, timeoutsByPhase(t, reader))
@@ -181,7 +186,7 @@ func TestConnectTheAppIsUnreachable(t *testing.T) {
 	f := &connectFixture{admission: newConnectAdmission(testConnectSettings), ws: newTestConnections(testSettings)}
 	closedApp := httptest.NewServer(http.NotFoundHandler())
 	closedApp.Close()
-	f.gateway = newGateway(t, closedApp.URL, f)
+	f.gateway = newGateway(t, closedApp.URL, &http.Client{}, f)
 
 	for range testConnectSettings.ConnectFailurePreemptThreshold + 2 {
 		require.Equal(t, http.StatusBadGateway, f.connect(t).StatusCode)

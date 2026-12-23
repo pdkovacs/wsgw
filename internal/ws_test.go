@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"wsgw/internal/appclient"
 	"wsgw/internal/config"
 
 	"github.com/gin-gonic/gin"
@@ -78,7 +79,7 @@ func open(t *testing.T, ws *wsConnections, conn *connection, client wsIO) <-chan
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	require.NoError(t, ws.open(ctx, conn, client))
-	relay := newRelays(config.DefaultRelaySettings, &appURLs{}).newRelay(conn.id, nil)
+	relay := newRelays(config.DefaultRelaySettings, appclient.New(&http.Client{}), &appURLs{}).newRelay(conn.id, nil)
 	result := make(chan error, 1)
 	go func() {
 		result <- ws.processMessages(ctx, conn, relay)

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"wsgw/internal/appclient"
 	"wsgw/internal/config"
 
 	"github.com/coder/websocket"
@@ -53,6 +54,11 @@ type relayFixture struct {
 const disconnectedNotice = "disconnected"
 
 func newRelayFixture(t *testing.T, settings config.RelaySettings) *relayFixture {
+	return newRelayFixtureWithClient(t, settings, &http.Client{})
+}
+
+// newRelayFixtureWithClient returns a fixture whose gateway calls the app with httpClient.
+func newRelayFixtureWithClient(t *testing.T, settings config.RelaySettings, httpClient *http.Client) *relayFixture {
 	f := &relayFixture{
 		reader:  withMetricReader(t),
 		arrived: make(chan string, 100),
@@ -81,6 +87,7 @@ func newRelayFixture(t *testing.T, settings config.RelaySettings) *relayFixture 
 
 	gin.SetMode(gin.TestMode)
 	var lastId atomic.Int64
+	app := appclient.New(httpClient)
 	appUrls := &appURLs{baseUrl: f.app.URL}
 	ws := newTestConnections(testSettings)
 	engine := gin.New()
@@ -90,8 +97,8 @@ func newRelayFixture(t *testing.T, settings config.RelaySettings) *relayFixture 
 		defer handlers.Done()
 		g.Next()
 	})
-	engine.GET(string(ConnectPath), connectHandler(appUrls, ws, newConnectAdmission(testConnectSettings),
-		newRelays(settings, appUrls), "", func(context.Context) ConnectionID {
+	engine.GET(string(ConnectPath), connectHandler(app, appUrls, ws, newConnectAdmission(testConnectSettings),
+		newRelays(settings, app, appUrls), "", func(context.Context) ConnectionID {
 			return ConnectionID(fmt.Sprintf("conn-%d", lastId.Add(1)))
 		}, true))
 	engine.POST(fmt.Sprintf("%s/:%s", disconnectPath, connIdPathParamName), disconnectHandler(ws))
@@ -368,14 +375,11 @@ func TestRelayRetriesWithinTheBudget(t *testing.T) {
 	require.Zero(t, f.count(t, "wsgw.relay.retry.exhaustions"))
 }
 
-// useBreakableAppClient replaces the gateway's HTTP client to the app until the test ends. The client opens a connection for each
-// request, and gets the error of failDial instead while the returned flag is set. It is to be called before the gateway
-// is created, so that the gateway has ended when the client is restored.
-func useBreakableAppClient(t *testing.T, failDial func(ctx context.Context) error) *atomic.Bool {
+// newBreakableAppClient returns an HTTP client for the gateway's requests to the app. It opens a connection for each
+// request, and gets the error of failDial instead while the returned flag is set.
+func newBreakableAppClient(failDial func(ctx context.Context) error) (*http.Client, *atomic.Bool) {
 	var broken atomic.Bool
-	previous := httpClient
-	t.Cleanup(func() { httpClient = previous })
-	httpClient = http.Client{Transport: &http.Transport{
+	return &http.Client{Transport: &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if broken.Load() {
@@ -383,17 +387,16 @@ func useBreakableAppClient(t *testing.T, failDial func(ctx context.Context) erro
 			}
 			return (&net.Dialer{}).DialContext(ctx, network, addr)
 		},
-	}}
-	return &broken
+	}}, &broken
 }
 
 // A timeout while the HTTP connection to the app is being established is retried, too.
 func TestRelayTimeoutInTheConnectPhase(t *testing.T) {
-	breakDialing := useBreakableAppClient(t, func(ctx context.Context) error {
+	httpClient, breakDialing := newBreakableAppClient(func(ctx context.Context) error {
 		<-ctx.Done()
 		return ctx.Err()
 	})
-	f := newRelayFixture(t, timingOutSettings(1))
+	f := newRelayFixtureWithClient(t, timingOutSettings(1), httpClient)
 	client := f.connect(t)
 	breakDialing.Store(true)
 	client.send(t, "never arrives")
@@ -405,8 +408,8 @@ func TestRelayTimeoutInTheConnectPhase(t *testing.T) {
 
 // A relay that doesn't reach the app is a failure, not a timeout: it isn't retried, and the connection stays open.
 func TestRelayTheAppIsUnreachable(t *testing.T) {
-	breakDialing := useBreakableAppClient(t, func(context.Context) error { return errors.New("connection refused") })
-	f := newRelayFixture(t, testRelaySettings())
+	httpClient, breakDialing := newBreakableAppClient(func(context.Context) error { return errors.New("connection refused") })
+	f := newRelayFixtureWithClient(t, testRelaySettings(), httpClient)
 	client := f.connect(t)
 	breakDialing.Store(true)
 	client.send(t, "lost")
