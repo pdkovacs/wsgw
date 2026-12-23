@@ -1,8 +1,9 @@
 # Port the backpressure handling from wsgw-jakarta
 
-Plan, 2026-12-20. Written for a new session, from a comparison of the two gateways made while working on
-`wsgw-jakarta`. **In progress**: decisions taken on 2026-12-21 (see [Decisions](#decisions)), all four stages done (see
-[Progress](#progress)).
+**Done on 2026-12-22**: all four stages (see [Progress](#progress)), with the decisions taken on 2026-12-21 (see
+[Decisions](#decisions)). Drafted on 2026-12-20 for a new session, from a comparison of the two gateways made while
+working on `wsgw-jakarta`. What is left over, the [cross test](#afterwards-the-cross-test) included, is listed in
+[the index](../README.md).
 
 ## Why
 
