@@ -3,7 +3,10 @@ version: "3"
 vars:
   NAMESPACE: '{{.NAMESPACE | default "wsgw-e2e" }}'
   CONNECTION_TRACKING: '{{.CONNECTION_TRACKING | default "valkey"}}'
-  CONNECTION_TRACKING_URL: '{{.CONNECTION_TRACKING_URL | default "redis://valkey:6379"}}'
+  # Empty for in-memory, which the app refuses a URL for
+  CONNECTION_TRACKING_URL: '{{if ne .CONNECTION_TRACKING "in-memory"}}{{.CONNECTION_TRACKING_URL | default "redis://valkey:6379"}}{{end}}'
+  # The number of app instances. More than one needs a tracking backend they share: in-memory refuses it
+  E2EAPP_SCALE: '{{.E2EAPP_SCALE | default "3"}}'
 
 tasks:
   dynamodb:
@@ -68,6 +71,10 @@ tasks:
       - kubectl -n {{.NAMESPACE}} apply -f ../../../../deploy/k8s/postgres-service.yaml
       - kubectl -n {{.NAMESPACE}} wait --for=condition=available --timeout=120s deployment/postgres
   app:
+    preconditions:
+      # Each instance would track only the connections it was told about, and push to no one else
+      - sh: '[ "{{.CONNECTION_TRACKING}}" != in-memory ] || [ "{{.E2EAPP_SCALE}}" -le 1 ]'
+        msg: "CONNECTION_TRACKING=in-memory works with one app instance only: set E2EAPP_SCALE=1, or use valkey, dynamodb or postgres"
     cmds:
       - task: userdb
       - kubectl -n {{.NAMESPACE}} apply -f ../../../../deploy/k8s/valkey-deployment.yaml
@@ -77,19 +84,24 @@ tasks:
           --from-literal=CONNECTION_TRACKING={{.CONNECTION_TRACKING}}
           --from-literal=CONNECTION_TRACKING_URL={{.CONNECTION_TRACKING_URL}}
           --dry-run=client -o yaml | kubectl -n {{.NAMESPACE}} apply -f -
-      - |
-        kubectl -n {{.NAMESPACE}} apply -f ./app/e2e-app.yaml
-
-        echo "==== Rescaling wsgw-e2e-app, maybe...."
-        app_scale="{{.E2EAPP_SCALE}}"
-        if [ -z "$app_scale" ]; then
-          echo "E2EAPP_SCALE not set; redploying wsgw-e2e-app with the current scale..."
-          kubectl -n {{.NAMESPACE}} rollout restart deployment wsgw-e2e-app
-        else
-          echo "Rescaling wsgw-e2e-app to $app_scale"
-          kubectl -n {{.NAMESPACE}} scale deployment wsgw-e2e-app --replicas 0
-          kubectl -n {{.NAMESPACE}} scale deployment wsgw-e2e-app --replicas $app_scale
-        fi
+      - kubectl -n {{.NAMESPACE}} apply -f ./app/e2e-app.yaml
+      # The manifest leaves replicas out, so that applying it doesn't reset the count
+      - kubectl -n {{.NAMESPACE}} scale deployment/wsgw-e2e-app --replicas={{.E2EAPP_SCALE}}
+      # The tag is the same on every build: restart so the pods pick up the new image
+      - kubectl -n {{.NAMESPACE}} rollout restart deployment/wsgw-e2e-app
+      - kubectl -n {{.NAMESPACE}} rollout status deployment/wsgw-e2e-app --timeout=120s
+      # After the instances' headless service: Envoy's service then takes over the name wsgw-e2e-app
+      - task: app-proxy
+  app-proxy:
+    desc: (Re)deploy Envoy, which balances the requests over the e2e app's instances
+    cmds:
+      - kubectl -n {{.NAMESPACE}} create configmap wsgw-e2e-app-proxy-config
+          --from-file=envoy.yaml=./app/envoy.yaml
+          --dry-run=client -o yaml | kubectl -n {{.NAMESPACE}} apply -f -
+      - kubectl -n {{.NAMESPACE}} apply -f ./app/app-proxy.yaml
+      # Envoy reads its config only at start: restart so a change to it takes effect
+      - kubectl -n {{.NAMESPACE}} rollout restart deployment/wsgw-e2e-app-proxy
+      - kubectl -n {{.NAMESPACE}} rollout status deployment/wsgw-e2e-app-proxy --timeout=120s
   client:
     cmds:
       - task: userdb

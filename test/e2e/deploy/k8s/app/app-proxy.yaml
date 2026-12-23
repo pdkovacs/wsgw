@@ -1,0 +1,55 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wsgw-e2e-app-proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: wsgw-e2e-app-proxy
+  template:
+    metadata:
+      labels:
+        app: wsgw-e2e-app-proxy
+        # Alloy derives Loki's "app" label from this one
+        app.kubernetes.io/name: wsgw-e2e-app-proxy
+    spec:
+      containers:
+        - name: envoy
+          image: envoyproxy/envoy:v1.40.2
+          args: ["-c", "/etc/envoy/envoy.yaml"]
+          ports:
+            - containerPort: 8080
+          # Envoy accepts once its first DNS lookup of the app's instances is done
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 2
+          volumeMounts:
+            - name: config
+              mountPath: /etc/envoy
+          resources:
+            requests:
+              memory: "64M"
+            limits:
+              memory: "512M"
+      volumes:
+        - name: config
+          configMap:
+            # Created from envoy.yaml by `task e2e:k8s-impl:app-proxy`
+            name: wsgw-e2e-app-proxy-config
+---
+# Named "wsgw-e2e-app": that is the host the gateway and the client send to, unaware of Envoy. The instances
+# themselves are behind wsgw-e2e-app-pods.
+apiVersion: v1
+kind: Service
+metadata:
+  name: wsgw-e2e-app
+spec:
+  selector:
+    app: wsgw-e2e-app-proxy
+  ports:
+    - protocol: TCP
+      port: 8080
+      targetPort: 8080
+  type: LoadBalancer

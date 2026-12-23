@@ -3,7 +3,8 @@ kind: Deployment
 metadata:
   name: wsgw-e2e-app
 spec:
-  replicas: 3
+  # No replicas: `task e2e:k8s-impl:app` sets them, from E2EAPP_SCALE (default 3). Envoy (app-proxy.yaml) spreads the
+  # requests over them.
   selector:
     matchLabels:
       app: wsgw-e2e-app
@@ -19,6 +20,12 @@ spec:
           imagePullPolicy: Never
           ports:
             - containerPort: 8080
+          # Until the app answers, the instance is left out of the headless service's DNS answer, and so out of Envoy's
+          readinessProbe:
+            httpGet:
+              path: /app-info
+              port: 8080
+            periodSeconds: 2
           env:
             - name: LOG_LEVEL
               value: debug
@@ -67,15 +74,17 @@ spec:
             limits:
               memory: "500M"
 ---
+# Headless: its name resolves to every ready instance, for Envoy to balance over. The gateway and the client send to
+# wsgw-e2e-app, which is Envoy.
 apiVersion: v1
 kind: Service
 metadata:
-  name: wsgw-e2e-app
+  name: wsgw-e2e-app-pods
 spec:
+  clusterIP: None
   selector:
     app: wsgw-e2e-app
   ports:
     - protocol: TCP
       port: 8080
       targetPort: 8080
-  type: LoadBalancer

@@ -32,6 +32,24 @@ time curl -i -u 'user1:crixcrax1' -X POST 'http://wsgw-e2e-client.internal/run?t
 
 `user-count` is the number of users (and messages) to run with; see `doc/DONE.md` for timings with larger values.
 
+## App instances
+
+`task e2e:k8s-impl:app` deploys 3 instances of the test app, with Envoy in front of them. Set another number of instances with `E2EAPP_SCALE`:
+
+```
+task e2e:k8s-impl:app NAMESPACE=wsgw-e2e E2EAPP_SCALE=1
+```
+
+* The instances share their connection tracking (`CONNECTION_TRACKING`, `valkey` by default, or `dynamodb` or `postgres`). `in-memory` works with one instance only, so the task refuses it with more.
+* wsgw and the test client send to `wsgw-e2e-app`, which is Envoy (`deploy/k8s/app/app-proxy.yaml`). Envoy balances per request, round-robin, over the instances behind the headless service `wsgw-e2e-app-pods`. A plain Kubernetes service would balance per TCP connection, and both callers keep theirs open.
+* Envoy is set up to stay out of the way (`deploy/k8s/app/envoy.yaml`): no request timeout of its own, no retries, and circuit breakers far above any load test. It logs only the responses it made itself, such as a 503 for an instance it couldn't reach; their `response_flags` say why. `task e2e:k8s-impl:app-proxy` redeploys it after a change to its config.
+* Requests per instance, from Envoy's admin interface:
+  ```
+  kubectl -n wsgw-e2e port-forward deployment/wsgw-e2e-app-proxy 9901 &
+  curl -s localhost:9901/clusters | grep rq_total
+  ```
+* `kubectl -n wsgw-e2e scale deployment/wsgw-e2e-app --replicas=N` changes the number until the next `task e2e:k8s-impl:app`. Envoy finds the new instances within seconds.
+
 ## Connection pool to wsgw
 
 The test app sends its pushes to wsgw over HTTP/1.1, and keeps up to `E2EAPP_MAX_IDLE_WSGW_CONNS` idle connections for reuse (1024 by default). It runs 4 pushes at a time for each message, and all messages at once, so it needs about 4 × users / app replicas connections. 1024 is enough for 256 users with one replica.
