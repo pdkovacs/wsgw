@@ -1,4 +1,4 @@
-package integration
+package wsgw_test
 
 import (
 	"context"

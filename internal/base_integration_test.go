@@ -1,4 +1,4 @@
-package integration
+package wsgw_test
 
 import (
 	"context"
@@ -107,6 +107,8 @@ func (s *baseTestSuite) TearDownSuite() {
 		s.mockApp.Stop(s.ctx)
 	}
 	if s.wsGateway != nil {
+		// The gateway would wait 5 s for the connections that the client has opened, but never used.
+		http.DefaultClient.CloseIdleConnections()
 		s.wsGateway.Stop(s.ctx)
 	}
 	s.cancel()

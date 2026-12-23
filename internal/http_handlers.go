@@ -26,7 +26,7 @@ import (
 
 // TODO: make this configurable?
 const (
-	ConnectionIDHeaderKey = "X-WSGW-CONNECTION-ID"
+	connectionIDHeaderKey = "X-WSGW-CONNECTION-ID"
 	ConnIdPathParamName   = ConnectionIDKey
 	connIdPathParamName   = ConnIdPathParamName
 )
@@ -264,7 +264,7 @@ func connectHandler(
 		// logger = logger.().Str(logging.UnitLogger, "connectHandler").Str(ConnectionIDKey, string(conn.id)).Logger()
 
 		if ackWithNewConnId {
-			g.Writer.Header().Set(ConnectionIDHeaderKey, string(conn.id))
+			g.Writer.Header().Set(connectionIDHeaderKey, string(conn.id))
 		}
 
 		wsConn, subsErr := websocket.Accept(g.Writer, g.Request, &websocket.AcceptOptions{

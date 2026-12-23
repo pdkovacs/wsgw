@@ -96,7 +96,7 @@ func newTestEngine(ws *wsConnections) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	engine.POST(fmt.Sprintf("%s/:%s", MessagePath, connIdPathParamName), pushHandler(ws, 1024))
-	engine.POST(fmt.Sprintf("%s/:%s", DisconnectPath, connIdPathParamName), disconnectHandler(ws))
+	engine.POST(fmt.Sprintf("%s/:%s", disconnectPath, connIdPathParamName), disconnectHandler(ws))
 	return engine
 }
 
@@ -280,7 +280,7 @@ func TestDisconnectEndsTheConnection(t *testing.T) {
 	ws := newTestConnections(testSettings)
 	_, result := startConnection(t, ws, "to-close", newFakeClient())
 
-	require.Equal(t, http.StatusNoContent, post(newTestEngine(ws), fmt.Sprintf("%s/%s", DisconnectPath, "to-close")).Code)
+	require.Equal(t, http.StatusNoContent, post(newTestEngine(ws), fmt.Sprintf("%s/%s", disconnectPath, "to-close")).Code)
 
 	require.NoError(t, receive(t, result))
 	_, found := ws.getConnection("to-close")

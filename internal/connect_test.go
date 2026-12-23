@@ -197,6 +197,7 @@ func TestConnectAboveTheInFlightBound(t *testing.T) {
 	settings.ConnectWaitTimeout = time.Minute
 	f := newConnectFixture(t, settings, slowApp(t, time.Minute))
 
+	// The first connect takes the only slot, and keeps it: the app doesn't answer.
 	go func() {
 		client := http.Client{}
 		response, err := client.Get(f.gateway.URL + string(ConnectPath))
@@ -204,7 +205,9 @@ func TestConnectAboveTheInFlightBound(t *testing.T) {
 			response.Body.Close()
 		}
 	}()
-	require.Eventually(t, func() bool { return f.admission.inFlight.Load() == 1 }, time.Second, time.Millisecond)
+	// Wait until the first connect has reached the app. It is in flight then, too.
+	require.Eventually(t, func() bool { return f.appCalls.Load() == 1 }, time.Second, time.Millisecond)
+	require.Equal(t, int64(1), f.admission.inFlight.Load())
 
 	response := f.connect(t)
 	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode)

@@ -13,7 +13,7 @@ This project uses [Task](https://taskfile.dev/) (`task` CLI) for automation:
 ```bash
 task build        # Build the Linux amd64 executable
 task test-all     # Run all tests: go test -v -parallel 1 -timeout 600s ./internal/... ./pkgs/... ./test/...
-task test-single  # Run a single suite (default: TestClusterSupportTestSuite)
+task test-single  # Run a single suite (default: TestSendMessageTestSuite)
 task clean        # Clear test cache
 task watch        # Watch and rebuild on file changes (requires fswatch)
 task image        # Build Docker image
@@ -21,12 +21,12 @@ task image        # Build Docker image
 
 Running a specific test suite directly:
 ```bash
-go test -v -parallel 1 -timeout 600s ./test/... -run '^TestConnectingTestSuite$'
+go test -v -parallel 1 -timeout 600s ./internal/ -run '^TestConnectingTestSuite$'
 ```
 
 Running a specific test within a suite:
 ```bash
-go test -v -parallel 1 -timeout 600s ./test/... -run '^TestSendMessageTestSuite$' -testify.m '^TestSendAMessageFromApp$'
+go test -v -parallel 1 -timeout 600s ./internal/ -run '^TestSendMessageTestSuite$' -testify.m '^TestReceiveAMessageFromApp$'
 ```
 
 Tests require a `.test-env` file for environment configuration (see taskfile.yaml for details).
@@ -58,4 +58,9 @@ Tests require a `.test-env` file for environment configuration (see taskfile.yam
 
 ### Test Infrastructure
 
-Tests live in `test/integration/` and `test/e2e/`. Integration tests use testify suites that spin up a real WSGW server instance alongside a mock backend app (`test/mockapp/`). Tests must run with `-parallel 1` for isolation. Suite names: `TestConnectingTestSuite`, `TestSendMessageTestSuite`, `TestClusterSupportTestSuite`.
+The unit tests and the integration tests live in `internal/`, the end-to-end tests in `test/e2e/`:
+
+- **Unit tests** are in `package wsgw`.
+- **Integration tests** are in `package wsgw_test`, in the files named `*_integration_test.go`. They use testify suites that spin up a real WSGW server instance alongside a mock backend app (`test/mockapp/`). The unexported names they need are exposed in `internal/export_test.go`.
+
+Tests must run with `-parallel 1` for isolation. Suite names: `TestConnectingTestSuite`, `TestSendMessageTestSuite`, `TestOpenedTooLateTestSuite`.

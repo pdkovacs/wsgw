@@ -17,13 +17,13 @@ import (
 	"github.com/rs/zerolog"
 )
 
-type EndpointPath string
+type endpointPath string
 
 const (
-	ConnectPath     EndpointPath = "/connect"
-	DisonnectedPath EndpointPath = "/disconnected"
-	MessagePath     EndpointPath = "/message"
-	DisconnectPath  EndpointPath = "/disconnect"
+	ConnectPath     endpointPath = "/connect"
+	DisonnectedPath endpointPath = "/disconnected"
+	MessagePath     endpointPath = "/message"
+	disconnectPath  endpointPath = "/disconnect"
 )
 
 type Server struct {
@@ -72,15 +72,8 @@ func (s *Server) start(serverCtx context.Context, configuration config.Config, r
 
 	logger.Info().Msgf("Listening on port: %s", port)
 
-	if ready != nil {
-		portAsInt, err := strconv.Atoi(port)
-		if err != nil {
-			panic(err)
-		}
-		ready(serverCtx, portAsInt, s.Stop)
-	}
-
-	server := &http.Server{
+	// Before ready is called, which gets the function that stops this server
+	s.server = http.Server{
 		BaseContext:       func(l net.Listener) context.Context { return serverCtx },
 		Handler:           r,
 		ReadHeaderTimeout: 90 * time.Second,
@@ -89,11 +82,19 @@ func (s *Server) start(serverCtx context.Context, configuration config.Config, r
 		IdleTimeout:       90 * time.Second,
 	}
 
-	return server.Serve(listener)
+	if ready != nil {
+		portAsInt, err := strconv.Atoi(port)
+		if err != nil {
+			panic(err)
+		}
+		ready(serverCtx, portAsInt, s.stop)
+	}
+
+	return s.server.Serve(listener)
 }
 
-// Stop kills the listener
-func (s *Server) Stop(ctx context.Context) error {
+// stop closes the listener, and waits for the requests in progress until ctx is done. It doesn't wait for the WebSockets.
+func (s *Server) stop(ctx context.Context) error {
 	logger := zerolog.Ctx(ctx).With().Logger()
 	logger.Info().Msgf("Shutting down server...")
 	shutdownErr := s.server.Shutdown(ctx)
@@ -146,7 +147,7 @@ func createWsgwRequestHandler(configuration config.Config, createConnectionId fu
 	)
 
 	rootEngine.POST(
-		fmt.Sprintf("%s/:%s", DisconnectPath, connIdPathParamName),
+		fmt.Sprintf("%s/:%s", disconnectPath, connIdPathParamName),
 		disconnectHandler(wsConns),
 	)
 
