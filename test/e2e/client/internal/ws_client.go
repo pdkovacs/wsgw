@@ -52,12 +52,20 @@ func (cli *wsClient) connect(ctx context.Context, runId string, username string,
 		return httpResponse, err
 	}
 
+	// Cancelling the context of a read makes the library drop the TCP connection without a close frame, which the
+	// gateway takes for an error. So the reads go on when the run ends, until the close handshake ends them.
+	readCtx := context.WithoutCancel(connectCtx)
+	stopClosingAtRunEnd := context.AfterFunc(connectCtx, func() {
+		_ = conn.Close(websocket.StatusNormalClosure, "the test run has ended")
+	})
+
 	go func() {
+		defer stopClosingAtRunEnd()
 		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "closing connection") }()
 		readFromAppLogger := logger.With().Logger()
 		for {
 			readFromAppLogger.Debug().Msg("waiting for input on wsconn...")
-			msgType, msgFromApp, readErr := conn.Read(connectCtx)
+			msgType, msgFromApp, readErr := conn.Read(readCtx)
 			if readErr != nil {
 				var closeError websocket.CloseError
 				if errors.As(readErr, &closeError) && closeError.Code == websocket.StatusGoingAway {
@@ -68,8 +76,8 @@ func (cli *wsClient) connect(ctx context.Context, runId string, username string,
 					readFromAppLogger.Debug().Msg("Client closed the connection normally")
 					return
 				}
-				if errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, context.Canceled) {
-					logger.Debug().Msg("context done while reading from websocket")
+				if connectCtx.Err() != nil {
+					readFromAppLogger.Debug().Err(readErr).Msg("the connection ended after the test run")
 					return
 				}
 				readFromAppLogger.Error().Err(readErr).Msg("error while reading from websocket")
