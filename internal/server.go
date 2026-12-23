@@ -2,6 +2,7 @@ package wsgw
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -21,7 +22,13 @@ import (
 type Server struct {
 	server             http.Server
 	createConnectionId func(ctx context.Context) contract.ConnectionID
+	wsConns            *wsConnections
+	// cancelRequests cancels the context of all requests, those that became WebSockets included.
+	cancelRequests context.CancelFunc
 }
+
+// abortGracePeriod is how long the connections have to end, once stop has run out of time and canceled them.
+const abortGracePeriod = time.Second
 
 func NewServer(
 	configuration config.Config,
@@ -32,13 +39,15 @@ func NewServer(
 	}
 }
 
-// SetupAndStart sets up and starts server.
+// SetupAndStart sets up and starts server. It calls ready with the function that stops the server gracefully: see stop.
+// Canceling serverCtx aborts all requests and connections instead.
 func (s *Server) SetupAndStart(serverCtx context.Context, configuration config.Config, ready func(ctx context.Context, port int, stop func(ctx context.Context) error)) error {
 	app, err := appclient.NewPooled(configuration.AppBaseUrl, configuration.MaxIdleAppConns)
 	if err != nil {
 		panic(err)
 	}
-	r := createWsgwRequestHandler(configuration, app, s.createConnectionId)
+	r, wsConns := createWsgwRequestHandler(configuration, app, s.createConnectionId)
+	s.wsConns = wsConns
 	return s.start(serverCtx, configuration, r, ready)
 }
 
@@ -68,9 +77,12 @@ func (s *Server) start(serverCtx context.Context, configuration config.Config, r
 
 	logger.Info().Msgf("Listening on port: %s", port)
 
+	requestsCtx, cancelRequests := context.WithCancel(serverCtx)
+	s.cancelRequests = cancelRequests
+
 	// Before ready is called, which gets the function that stops this server
 	s.server = http.Server{
-		BaseContext:       func(l net.Listener) context.Context { return serverCtx },
+		BaseContext:       func(l net.Listener) context.Context { return requestsCtx },
 		Handler:           r,
 		ReadHeaderTimeout: 90 * time.Second,
 		ReadTimeout:       90 * time.Second,
@@ -89,20 +101,35 @@ func (s *Server) start(serverCtx context.Context, configuration config.Config, r
 	return s.server.Serve(listener)
 }
 
-// stop closes the listener, and waits for the requests in progress until ctx is done. It doesn't wait for the WebSockets.
+// stop ends the server gracefully. It takes no new connections, closes all WebSockets with 1001 (going away), and waits
+// for the pushes in progress, the frames in the relay buffers and the disconnect notifications. When ctx is done, it
+// aborts what is left, and returns ctx's error.
 func (s *Server) stop(ctx context.Context) error {
 	logger := zerolog.Ctx(ctx).With().Logger()
-	logger.Info().Msgf("Shutting down server...")
-	shutdownErr := s.server.Shutdown(ctx)
-	if shutdownErr != nil {
-		logger.Error().Err(shutdownErr).Msgf("Error while shutting down server")
-	} else {
+	logger.Info().Msg("Shutting down server...")
+	defer s.cancelRequests()
+
+	s.wsConns.closeAll()
+	// Closes the listener, and waits for the requests in progress, but not for the WebSockets.
+	err := s.server.Shutdown(ctx)
+	err = errors.Join(err, s.wsConns.awaitHandlers(ctx))
+	if err == nil {
 		logger.Info().Msg("Server shutdown successfully")
+		return nil
 	}
-	return shutdownErr
+
+	logger.Error().Err(err).Msg("Error while shutting down server: aborting what is still in progress")
+	s.cancelRequests()
+	_ = s.server.Close()
+	graceCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abortGracePeriod)
+	defer cancel()
+	if s.wsConns.awaitHandlers(graceCtx) != nil {
+		logger.Warn().Msg("some connections haven't ended")
+	}
+	return err
 }
 
-func createWsgwRequestHandler(configuration config.Config, app *appclient.Client, createConnectionId func(ctx context.Context) contract.ConnectionID) *gin.Engine {
+func createWsgwRequestHandler(configuration config.Config, app *appclient.Client, createConnectionId func(ctx context.Context) contract.ConnectionID) (*gin.Engine, *wsConnections) {
 	rootEngine := gin.Default()
 
 	rootEngine.Use(logging.RequestLogger("websocketGatewayServer"))
@@ -141,5 +168,5 @@ func createWsgwRequestHandler(configuration config.Config, app *appclient.Client
 		disconnectHandler(wsConns),
 	)
 
-	return rootEngine
+	return rootEngine, wsConns
 }

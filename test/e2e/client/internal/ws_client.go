@@ -1,20 +1,20 @@
 package internal
 
 import (
-    "context"
-    "encoding/base64"
-    "errors"
-    "fmt"
-    "net/http"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
 	"wsgw/internal/contract"
-    "wsgw/pkgs/monitoring"
-    "wsgw/test/e2e/client/internal/config"
+	"wsgw/pkgs/monitoring"
+	"wsgw/test/e2e/client/internal/config"
 
-    "github.com/coder/websocket"
-    "github.com/rs/zerolog"
-    "go.opentelemetry.io/otel"
-    "go.opentelemetry.io/otel/attribute"
-    "go.opentelemetry.io/otel/trace"
+	"github.com/coder/websocket"
+	"github.com/rs/zerolog"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type wsClient struct {
@@ -60,6 +60,10 @@ func (cli *wsClient) connect(ctx context.Context, runId string, username string,
 			msgType, msgFromApp, readErr := conn.Read(connectCtx)
 			if readErr != nil {
 				var closeError websocket.CloseError
+				if errors.As(readErr, &closeError) && closeError.Code == websocket.StatusGoingAway {
+					readFromAppLogger.Info().Msg("the gateway closed the connection: it is stopping")
+					return
+				}
 				if errors.As(readErr, &closeError) && closeError.Code == websocket.StatusNormalClosure {
 					readFromAppLogger.Debug().Msg("Client closed the connection normally")
 					return

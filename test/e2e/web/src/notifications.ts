@@ -9,12 +9,11 @@ export const dial = (retryCount: number, messageReceived: (message: string, erro
 
 	conn.addEventListener("close", ev => {
 		console.log(`WebSocket Disconnected code: ${ev.code}, reason: ${ev.reason}`, true);
-		if (ev.code !== 1001) {
-			console.log("Reconnecting in ", reconnectInterval);
-			setTimeout(() => {
-				conn = dial(retryCount + 1, messageReceived);
-			}, reconnectInterval * 1000);
-		}
+		// After any code: 1001 means that the gateway is stopping, and another instance can take over.
+		console.log("Reconnecting in ", reconnectInterval);
+		setTimeout(() => {
+			conn = dial(retryCount + 1, messageReceived);
+		}, reconnectInterval * 1000);
 	});
 
 	conn.addEventListener("open", () => {

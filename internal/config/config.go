@@ -14,11 +14,13 @@ import (
 )
 
 type Config struct {
-	ServerHost            string
-	ServerPort            int
-	AppBaseUrl            string
-	MaxIdleAppConns       int
-	MaxPushBytes          int
+	ServerHost      string
+	ServerPort      int
+	AppBaseUrl      string
+	MaxIdleAppConns int
+	MaxPushBytes    int
+	// ShutdownTimeout is how long the connections, the pushes and the relays have to end after the signal to stop.
+	ShutdownTimeout       time.Duration
 	Push                  PushSettings
 	Connect               ConnectSettings
 	Relay                 RelaySettings
@@ -37,6 +39,10 @@ const DefaultMaxIdleAppConns = 1024
 
 // DefaultMaxPushBytes is the largest push the gateway accepts by default, as in wsgw-jakarta.
 const DefaultMaxPushBytes = 256 * 1024
+
+// DefaultShutdownTimeout leaves time to send the last metrics and traces, before Kubernetes kills the process: 30 s
+// after the signal, by default.
+const DefaultShutdownTimeout = 20 * time.Second
 
 // PushSettings are the knobs of the PUSH flow, with the names and defaults of wsgw-jakarta (docs/backpressure.md,
 // sections 2.2 and 2.3 there).
@@ -146,6 +152,7 @@ func GetConfig(args []string) Config {
 		AppBaseUrl:            k.String("APP_BASE_URL"),
 		MaxIdleAppConns:       positiveInt(k, "MAX_IDLE_APP_CONNS", DefaultMaxIdleAppConns),
 		MaxPushBytes:          positiveInt(k, "MAX_PUSH_BYTES", DefaultMaxPushBytes),
+		ShutdownTimeout:       positiveDuration(k, "SHUTDOWN_TIMEOUT", DefaultShutdownTimeout),
 		Push:                  readPushSettings(k),
 		Connect:               readConnectSettings(k),
 		Relay:                 readRelaySettings(k),

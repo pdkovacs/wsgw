@@ -104,7 +104,15 @@ func connectHandler(
 
 		// In the registry before the app learns of the id, so that a push for it waits for the WebSocket instead of
 		// finding nothing.
-		conn := ws.register(createConnectionId(requestContext))
+		conn, stoppingErr := ws.register(createConnectionId(requestContext))
+		if stoppingErr != nil {
+			admitted()
+			zerolog.Ctx(requestContext).Info().Err(stoppingErr).Msg("refused a connect")
+			g.Header("Retry-After", retryAfterSeconds(0))
+			g.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
+		defer ws.handlerFinished()
 		defer ws.remove(conn)
 
 		start := time.Now()
@@ -162,9 +170,12 @@ func connectHandler(
 			clientDisconnectCtx, clientDisconnectSpan := tracer.Start(requestContext, "new-ws-disconnect")
 			defer clientDisconnectSpan.End()
 
-			if errors.Is(wsClosedError, errOpenedTooLate) {
+			switch {
+			case errors.Is(wsClosedError, errOpenedTooLate):
 				wsConn.Close(websocket.StatusTryAgainLater, "registration too late")
-			} else {
+			case errors.Is(wsClosedError, errGatewayStopping):
+				wsConn.Close(websocket.StatusGoingAway, "the gateway is stopping")
+			default:
 				wsConn.Close(websocket.StatusNormalClosure, "")
 			}
 
@@ -175,7 +186,8 @@ func connectHandler(
 			case wsClosedError == nil,
 				errors.Is(wsClosedError, context.Canceled),
 				errors.Is(wsClosedError, context.DeadlineExceeded),
-				errors.Is(wsClosedError, errOpenedTooLate):
+				errors.Is(wsClosedError, errOpenedTooLate),
+				errors.Is(wsClosedError, errGatewayStopping):
 				// An ordinary end
 			default:
 				logger.Error().Err(wsClosedError).Msg("the connection ended with an error")

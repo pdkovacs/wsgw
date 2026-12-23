@@ -35,10 +35,12 @@ type connection struct {
 
 	connClosed chan websocket.CloseError
 	readErr    chan error
-	// closeRequested is closed when the connection is to end: the app asked for it (POST /disconnect/{id}), or a
-	// write to the client failed.
+	// closeRequested is closed when the connection is to end: the app asked for it (POST /disconnect/{id}), a write to
+	// the client failed, or the gateway is stopping.
 	closeRequested chan struct{}
 	closeOnce      sync.Once
+	// closeReason is set before closeRequested is closed; read it only after that.
+	closeReason error
 	// publishLimiter controls the rate limit applied to the publish endpoint.
 	//
 	// Defaults to one publish every 100ms with a burst of 8.
@@ -58,9 +60,13 @@ func newConnection(connId contract.ConnectionID, breaker *circuitBreaker) *conne
 	}
 }
 
-// requestClose makes the connection's message loop end, which closes the WebSocket and notifies the app.
-func (conn *connection) requestClose() {
-	conn.closeOnce.Do(func() { close(conn.closeRequested) })
+// requestClose makes the connection's message loop end with reason, which closes the WebSocket and notifies the app. A
+// connection that is still being established ends as soon as its message loop starts. Only the first call counts.
+func (conn *connection) requestClose(reason error) {
+	conn.closeOnce.Do(func() {
+		conn.closeReason = reason
+		close(conn.closeRequested)
+	})
 }
 
 // open makes the connection usable for pushes through wsIo. It is to be called once, while the connection is connecting.
@@ -178,6 +184,10 @@ type wsConnections struct {
 
 	wsMapMux sync.Mutex
 	wsMap    map[contract.ConnectionID]*connection
+	// stopping is set when the gateway stops: no connection is registered after that.
+	stopping bool
+	// handlers counts the connect handlers that have registered a connection, until they finish.
+	handlers sync.WaitGroup
 
 	pushesInFlight atomic.Int64
 	metrics        wsMetrics
@@ -187,6 +197,7 @@ var errConnectionGone = errors.New("connection gone")
 var errSendLockTimeout = errors.New("send lock timeout")
 var errClientWrite = errors.New("failed to write to the client")
 var errOpenedTooLate = errors.New("opened too late: a push gave up waiting for it")
+var errGatewayStopping = errors.New("the gateway is stopping")
 
 func newWsConnections(settings config.PushSettings) *wsConnections {
 	return &wsConnections{
@@ -205,22 +216,63 @@ type wsIO interface {
 }
 
 // register puts a new connection in the registry, before it has its WebSocket. It is called before the app learns of the
-// connection's id, so that a push the app sends for it always finds it.
-func (wsconns *wsConnections) register(connId contract.ConnectionID) *connection {
+// connection's id, so that a push the app sends for it always finds it. It returns errGatewayStopping after closeAll.
+// Otherwise, the caller is to call handlerFinished when it is done with the connection.
+func (wsconns *wsConnections) register(connId contract.ConnectionID) (*connection, error) {
 	conn := newConnection(connId, newCircuitBreaker(
 		wsconns.settings.SendLockTimeoutCountWindow,
 		wsconns.settings.SendLockTimeoutsPreemptThreshold,
 		wsconns.settings.SendLockTimeoutPreemptHoldDown,
 	))
-	wsconns.addConnection(conn)
-	return conn
+	if err := wsconns.addConnection(conn); err != nil {
+		return nil, err
+	}
+	return conn, nil
 }
 
 // addConnection puts the connection in the registry, in place of any other with the same id.
-func (wsconns *wsConnections) addConnection(conn *connection) {
+func (wsconns *wsConnections) addConnection(conn *connection) error {
 	wsconns.wsMapMux.Lock()
 	defer wsconns.wsMapMux.Unlock()
+	if wsconns.stopping {
+		return errGatewayStopping
+	}
 	wsconns.wsMap[conn.id] = conn
+	// Under the lock, so that nothing is added once closeAll has returned, and awaitHandlers may wait.
+	wsconns.handlers.Add(1)
+	return nil
+}
+
+// handlerFinished tells that the caller of register is done with the connection: its WebSocket is closed, if there was
+// one, and the app is notified.
+func (wsconns *wsConnections) handlerFinished() {
+	wsconns.handlers.Done()
+}
+
+// closeAll makes all connections end with errGatewayStopping, those still being established included, and lets no new
+// ones be registered. It doesn't wait for them to end: awaitHandlers does.
+func (wsconns *wsConnections) closeAll() {
+	wsconns.wsMapMux.Lock()
+	defer wsconns.wsMapMux.Unlock()
+	wsconns.stopping = true
+	for _, conn := range wsconns.wsMap {
+		conn.requestClose(errGatewayStopping)
+	}
+}
+
+// awaitHandlers waits until the handlers of all connections have finished, or ctx is done. To be called after closeAll.
+func (wsconns *wsConnections) awaitHandlers(ctx context.Context) error {
+	finished := make(chan struct{})
+	go func() {
+		wsconns.handlers.Wait()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // open makes the connection usable for pushes through wsIo. It returns errOpenedTooLate if a push gave up waiting for
@@ -301,8 +353,8 @@ func (wsconns *wsConnections) processMessages(
 		logger.Debug().Err(closeError).Msg("select: socket closed abnormaly")
 		return fmt.Errorf("select: socket closed abnormaly: %w", closeError)
 	case <-conn.closeRequested:
-		logger.Debug().Msg("select: the connection is to be closed")
-		return nil
+		logger.Debug().AnErr("reason", conn.closeReason).Msg("select: the connection is to be closed")
+		return conn.closeReason
 	case err := <-conn.readErr:
 		logger.Debug().Err(err).Msg("select: read error, closing")
 		return err
@@ -370,7 +422,7 @@ func (wsconns *wsConnections) push(ctx context.Context, msg string, connId contr
 	if err := writeWithTimeout(context.WithoutCancel(ctx), wsconns.clientWriteTimeout, conn.wsIo, msg); err != nil {
 		wsconns.metrics.writeErrors.Add(ctx, 1)
 		wsconns.countPush(ctx, "write_error")
-		conn.requestClose()
+		conn.requestClose(nil)
 		return fmt.Errorf("%w: %w", errClientWrite, err)
 	}
 	wsconns.metrics.deliveries.Add(ctx, 1)
@@ -418,7 +470,7 @@ func (wsconns *wsConnections) disconnect(connId contract.ConnectionID) bool {
 	if !found {
 		return false
 	}
-	conn.requestClose()
+	conn.requestClose(nil)
 	return true
 }
 

@@ -60,3 +60,13 @@ func TestRelaySettings(t *testing.T) {
 	t.Setenv("WSGW_RELAY_RETRY_BUDGET", "10")
 	require.Panics(t, func() { GetConfig(nil) })
 }
+
+func TestShutdownTimeout(t *testing.T) {
+	require.Equal(t, 20*time.Second, GetConfig(nil).ShutdownTimeout)
+
+	t.Setenv("WSGW_SHUTDOWN_TIMEOUT", "PT5S")
+	require.Equal(t, 5*time.Second, GetConfig(nil).ShutdownTimeout)
+
+	t.Setenv("WSGW_SHUTDOWN_TIMEOUT", "0s")
+	require.Panics(t, func() { GetConfig(nil) })
+}

@@ -1,9 +1,10 @@
 # Shut the gateway down gracefully
 
-Plan, 2026-12-23. Written for a new session. **Open**: the questions under [Decide first](#decide-first) aren't
-answered yet, and no code has been changed.
+**Done on 2026-12-23**, as proposed, with the decisions under [Decided](#decided). The behaviour is described in the
+[README](../../../README.md#stopping-the-gateway), and specified in `internal/shutdown_integration_test.go`. The findings
+under [Also open](#also-open) are still open.
 
-## What happens now
+## What happened before
 
 On SIGTERM, `cmd/main.go` cancels the context that everything depends on, and only then calls the server's `stop`. The
 context comes from `signal.NotifyContext`, so the signal itself cancels it. It is the `BaseContext` of all requests
@@ -42,12 +43,13 @@ one after the other. `ShutdownIT` specifies the result:
 
 The limit is a new setting, `WSGW_SHUTDOWN_TIMEOUT`.
 
-## Decide first
+## Decided
 
-1. **Are these the right steps?** Recommendation: yes.
-2. **The close status: 1001, or 1000 as now for every other end?** Recommendation: 1001. To be checked: how the clients
-   in both e2e tests take it.
-3. **The default limit.** Recommendation: 20 s. Kubernetes kills the process 30 s after the signal by default, and the
+1. **Are these the right steps?** Yes.
+2. **The close status: 1001, or 1000 as now for every other end?** 1001. The web client of the Go e2e test
+   didn't connect again after 1001, and now does. The Go client logged 1001 as an error, and now takes it as an ordinary
+   end. The clients of the Java e2e test haven't been checked.
+3. **The default limit.** 20 s. Kubernetes kills the process 30 s after the signal by default, and the
    last metrics and traces are still to be sent after the shutdown (`shutdownOtel`).
 
 A slow app can miss its notification whatever the limit is, within reason: with the default settings, one relayed

@@ -90,7 +90,8 @@ func open(t *testing.T, ws *wsConnections, conn *connection, client wsIO) <-chan
 
 // startConnection registers a connection and opens it.
 func startConnection(t *testing.T, ws *wsConnections, connId contract.ConnectionID, client wsIO) (*connection, <-chan error) {
-	conn := ws.register(connId)
+	conn, err := ws.register(connId)
+	require.NoError(t, err)
 	return conn, open(t, ws, conn, client)
 }
 
@@ -218,7 +219,8 @@ func waitUntilPushWaits(t *testing.T, conn *connection) {
 // A push that arrives before the WebSocket is accepted waits for it, and is delivered.
 func TestPushWaitsForTheConnectionToOpen(t *testing.T) {
 	ws := newTestConnections(testSettings)
-	conn := ws.register("conn")
+	conn, err := ws.register("conn")
+	require.NoError(t, err)
 	answer := postInBackground(newTestEngine(ws), pushPath("conn"))
 	waitUntilPushWaits(t, conn)
 
@@ -236,7 +238,8 @@ func TestPushGivesUpWaitingForTheConnectionToOpen(t *testing.T) {
 	settings.RegistrationWaitTimeout = 50 * time.Millisecond
 	ws := newTestConnections(settings)
 	engine := newTestEngine(ws)
-	conn := ws.register("conn")
+	conn, err := ws.register("conn")
+	require.NoError(t, err)
 
 	require.Equal(t, http.StatusGone, post(engine, pushPath("conn")).Code)
 	start := time.Now()
@@ -249,7 +252,8 @@ func TestPushGivesUpWaitingForTheConnectionToOpen(t *testing.T) {
 // A push waiting for a connection that the app refuses, or whose WebSocket can't be accepted, gets 410.
 func TestPushToAConnectionRemovedBeforeItOpens(t *testing.T) {
 	ws := newTestConnections(testSettings)
-	conn := ws.register("conn")
+	conn, err := ws.register("conn")
+	require.NoError(t, err)
 	answer := postInBackground(newTestEngine(ws), pushPath("conn"))
 	waitUntilPushWaits(t, conn)
 
@@ -293,4 +297,37 @@ func TestRetryAfterSeconds(t *testing.T) {
 	require.Equal(t, "1", retryAfterSeconds(0))
 	require.Equal(t, "1", retryAfterSeconds(time.Second))
 	require.Equal(t, "2", retryAfterSeconds(1500*time.Millisecond))
+}
+
+// When the gateway stops, the connections in the registry are told why they end, and no new ones are taken.
+func TestCloseAll(t *testing.T) {
+	ws := newTestConnections(testSettings)
+	_, result := startConnection(t, ws, "open", newFakeClient())
+	connecting, err := ws.register("connecting")
+	require.NoError(t, err)
+
+	ws.closeAll()
+
+	require.ErrorIs(t, receive(t, result), errGatewayStopping)
+	require.ErrorIs(t, receive(t, open(t, ws, connecting, newFakeClient())), errGatewayStopping)
+	_, err = ws.register("late")
+	require.ErrorIs(t, err, errGatewayStopping)
+}
+
+// A connect that arrives when the gateway is stopping is refused with 503, and the app doesn't hear of it.
+func TestConnectWhileStopping(t *testing.T) {
+	app := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("the app was called") }))
+	defer app.Close()
+	engine, ws := createWsgwRequestHandler(config.Config{
+		Push:    testSettings,
+		Connect: config.DefaultConnectSettings,
+		Relay:   config.DefaultRelaySettings,
+	}, appclient.New(app.URL, app.Client()), func(context.Context) contract.ConnectionID { return "late" })
+	ws.closeAll()
+
+	answer := httptest.NewRecorder()
+	engine.ServeHTTP(answer, httptest.NewRequest(http.MethodGet, contract.ConnectPath, nil))
+
+	require.Equal(t, http.StatusServiceUnavailable, answer.Code)
+	require.Equal(t, "1", answer.Header().Get("Retry-After"))
 }

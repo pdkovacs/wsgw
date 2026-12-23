@@ -54,7 +54,7 @@ A working backend implementation suitable for poking at locally lives in [`test/
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET`  | `/connect` | Client opens a WebSocket. Returns `101` on success, `401` if the backend rejects auth, `502` if the backend can't be reached or answers anything else, `504` if it doesn't answer within `WSGW_CONNECT_WAIT_TIMEOUT`, `503` with `Retry-After` while wsgw refuses new connections (see [Backpressure on connects](#backpressure-on-connects)), `500` on internal errors. The `X-WSGW-CONNECTION-ID` response header carries the connect-ack (see below) when `WSGW_ACK_NEW_CONN_WITH_CONN_ID=true`. |
+| `GET`  | `/connect` | Client opens a WebSocket. Returns `101` on success, `401` if the backend rejects auth, `502` if the backend can't be reached or answers anything else, `504` if it doesn't answer within `WSGW_CONNECT_WAIT_TIMEOUT`, `503` with `Retry-After` while wsgw refuses new connections (see [Backpressure on connects](#backpressure-on-connects)) or is [stopping](#stopping-the-gateway), `500` on internal errors. The `X-WSGW-CONNECTION-ID` response header carries the connect-ack (see below) when `WSGW_ACK_NEW_CONN_WITH_CONN_ID=true`. |
 | `POST` | `/message/{connectionId}` | Backend sends a message to a specific client. Body is opaque (delivered to the WebSocket as-is). Returns `204` once the message is written to the client's WebSocket. Otherwise: `410` if the connection doesn't exist, or doesn't any more, or didn't finish establishing within `WSGW_REGISTRATION_WAIT_TIMEOUT`; `413` if the body is larger than `WSGW_MAX_PUSH_BYTES`; `429` if the connection's send path didn't free up within `WSGW_SEND_LOCK_TIMEOUT`; `503` with `Retry-After` while wsgw sheds the pushes to a connection that had too many `429`s; `502` if the write to the client failed, and the connection is then closed; `400`/`500` on input/internal errors. See [Backpressure on pushes](#backpressure-on-pushes). |
 | `POST` | `/disconnect/{connectionId}` | Backend closes a client's connection. The WebSocket is closed normally, and the backend then gets `POST /ws/disconnected/{id}` as when the client closes it. Returns `204`, also when the connection doesn't exist. |
 | `GET`  | `/app-info` | Build/version info. |
@@ -87,6 +87,7 @@ All configuration is via environment variables, prefixed `WSGW_`.
 | `WSGW_APP_BASE_URL` | — | Base URL of the backend (e.g. `http://app:8080`). **Required.** |
 | `WSGW_MAX_IDLE_APP_CONNS` | `1024` | Idle HTTP/1.1 connections to the backend kept for reuse, per wsgw instance. See [Tuning](#tuning). |
 | `WSGW_MAX_PUSH_BYTES` | `262144` (256 KiB) | Largest body accepted on `POST /message/{id}`. A larger one is refused with `413`. |
+| `WSGW_SHUTDOWN_TIMEOUT` | `PT20S` | How long the connections have to end after the signal to stop. See [Stopping the gateway](#stopping-the-gateway). |
 | `WSGW_CONNECT_WAIT_TIMEOUT` | `PT10S` | How long the backend has to answer `GET /ws/connect/{id}`, before the client gets `504`. At most 15 seconds, wsgw's limit for any call to the backend. |
 | `WSGW_MAX_IN_FLIGHT_CONNECTS` | `10000` | Connects awaiting the backend's answer at once. Above it, a connect gets `503`. |
 | `WSGW_DEFAULT_ADMISSION_HOLD_DOWN` | `PT10S` | The `Retry-After` of that `503` when there is no recent connect latency to estimate it from. |
@@ -214,6 +215,14 @@ Logs are structured JSON via zerolog. A LogQL example for the [`test/e2e/`](test
 ## Deployment
 
 Reference Kubernetes manifests live in [`deploy/k8s/`](deploy/k8s/). The `image` and `k8s` tasks in [`taskfile.yaml`](taskfile.yaml) build the container image and apply the manifests against a local cluster (minikube friendly).
+
+### Stopping the gateway
+
+On SIGTERM (or SIGINT, SIGHUP, SIGQUIT), wsgw takes no new connections, and closes all WebSockets with `1001` (going away): **clients should connect again**. It then waits until the pushes in progress are answered, the frames received from the clients are relayed, and the backend has got `POST /ws/disconnected/{id}` for each connection. After `WSGW_SHUTDOWN_TIMEOUT`, it gives up what is left. A second signal ends it at once.
+
+- **The notifications can still get lost**, if the backend is too slow for the time limit: with the default settings, relaying one frame can take 31 seconds.
+- **A client that has stopped reading** may not get the `1001`. If a message is still being written to it, wsgw waits 5 seconds, and then drops the connection. The push gets `502`.
+- **Kubernetes** kills the process 30 seconds after the signal by default. wsgw needs up to about 6 seconds on top of `WSGW_SHUTDOWN_TIMEOUT`, mostly to send the last metrics and traces. If you raise the setting, raise `terminationGracePeriodSeconds`, too.
 
 ## Reference implementations
 

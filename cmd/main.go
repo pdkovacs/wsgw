@@ -14,20 +14,22 @@ import (
 	"wsgw/pkgs/monitoring"
 )
 
+// otelShutdownTimeout is how long sending the last metrics and traces may take.
+const otelShutdownTimeout = 5 * time.Second
+
 func main() {
-	ctx, cancelRequests := signal.NotifyContext(
+	// Only tells when to stop: the requests in progress don't depend on it.
+	signalCtx, unsubscribe := signal.NotifyContext(
 		context.Background(),
-		os.Interrupt,
-		syscall.SIGHUP,
 		syscall.SIGHUP,
 		syscall.SIGINT,
 		syscall.SIGTERM,
 		syscall.SIGQUIT,
 	)
-	defer cancelRequests()
+	defer unsubscribe()
 
 	logger := logging.Get().With().Logger()
-	ctx = logger.WithContext(ctx)
+	ctx := logger.WithContext(context.Background())
 
 	var serverWanted bool = true
 
@@ -47,16 +49,18 @@ func main() {
 			OtlpServiceName:      conf.OtlpServiceName,
 			OtlpTraceSampleAll:   conf.OtlpTraceSampleAll,
 		}, config.OtelScope)
-		defer shutdownOtel(context.Background())
-
-		var shutdownServer func() error
+		defer func() {
+			otelCtx, cancel := context.WithTimeout(ctx, otelShutdownTimeout)
+			defer cancel()
+			if err := shutdownOtel(otelCtx); err != nil {
+				logger.Error().Err(err).Msg("failed to send the last metrics and traces")
+			}
+		}()
 
 		srvErrChan := make(chan error, 1)
-		ready := func(readyCtx context.Context, port int, stop func(stopCtx context.Context) error) {
-			shutdownServer = func() error {
-				cancelRequests()
-				return stop(readyCtx)
-			}
+		stopFuncChan := make(chan func(context.Context) error, 1)
+		ready := func(_ context.Context, _ int, stop func(stopCtx context.Context) error) {
+			stopFuncChan <- stop
 		}
 
 		app := wsgw.NewServer(
@@ -70,18 +74,22 @@ func main() {
 			srvErrChan <- errAppStart
 		}()
 
-		<-ctx.Done()
-		logger.Info().Msg("server context canceled")
-
-		shutdownErr := shutdownServer()
-		logger.Info().Msgf("server shut down with %v\n", shutdownErr)
-
 		select {
+		case <-signalCtx.Done():
 		case srvErr := <-srvErrChan:
-			logger.Info().Msgf("server exited with error: %v\n", srvErr)
-		case <-time.After(time.Second * 20):
-			logger.Info().Msgf("server didn't shutdown within 20 seconds\n")
+			logger.Error().Err(srvErr).Msg("the server ended by itself")
+			return
 		}
+		logger.Info().Dur("timeout", conf.ShutdownTimeout).Msg("signal received, shutting down")
+		// From now on, a signal ends the process at once.
+		unsubscribe()
+
+		// The server hands over its stop function when it has started. This waits only if the signal came before that.
+		stop := <-stopFuncChan
+		stopCtx, cancel := context.WithTimeout(ctx, conf.ShutdownTimeout)
+		defer cancel()
+		shutdownErr := stop(stopCtx)
+		logger.Info().AnErr("shutdownError", shutdownErr).AnErr("serverError", <-srvErrChan).Msg("server shut down")
 
 		logger.Info().Msg("Exiting...")
 	}
