@@ -33,7 +33,7 @@ Client                  wsgw                              Backend
 
 ```bash
 task build           # build ./cmd/wsgw
-task test-all        # run integration suites
+task test-all        # run the unit tests and the integration suites
 task watch           # rebuild + restart on file changes (needs fswatch)
 ```
 
@@ -66,8 +66,8 @@ The backend must serve three endpoints under whatever base URL is configured via
 | Method | Path | Purpose |
 |---|---|---|
 | `GET`  | `/ws/connect/{connectionId}` | Authenticate a new connection. Return any `2xx` to accept, `401` to reject. Anything else makes wsgw answer the client with `502`. The original client headers (including `Authorization`) are passed through. |
-| `POST` | `/ws/message/{connectionId}` | Receive a frame the client sent. Return any `2xx` to acknowledge; anything else makes wsgw send an error text back to the client over the WebSocket. |
-| `POST` | `/ws/disconnected/{connectionId}` | Notification that a client disconnected. Best-effort: wsgw does not retry, and a status other than `2xx` is logged but not acted on. |
+| `POST` | `/ws/message/{connectionId}` | Receive a frame the client sent. Return any `2xx` to acknowledge. Anything else is logged and counted, and the frame is lost: the client isn't told. If there is no answer within `WSGW_RELAY_RESPONSE_TIMEOUT`, wsgw sends the frame again, so the backend must tolerate duplicates. See [Backpressure on client frames](#backpressure-on-client-frames). |
+| `POST` | `/ws/disconnected/{connectionId}` | Notification that a client disconnected. It comes after the frames that the client sent before. Best-effort: it is sent again after a timeout, as a frame is, so it can arrive twice, or not at all. A status other than `2xx` is logged and counted, but not acted on. |
 
 ### Headers and protocol notes
 
@@ -98,6 +98,13 @@ All configuration is via environment variables, prefixed `WSGW_`.
 | `WSGW_SEND_LOCK_TIMEOUT_COUNT_WINDOW` | `PT30S` | Send-lock timeouts are counted per connection, in consecutive windows of this length. |
 | `WSGW_SEND_LOCK_TIMEOUTS_PREEMPT_THRESHOLD` | `3` | More send-lock timeouts than this in one window make wsgw shed the pushes to the connection with `503`... |
 | `WSGW_SEND_LOCK_TIMEOUT_PREEMPT_HOLD_DOWN` | `PT30S` | ...for this long. `Retry-After` is the time left, jittered down to as little as half of it. |
+| `WSGW_APPWARD_DISPATCHER_QUEUE_SIZE` | `1024` | Frames from one client that can wait to be relayed to the backend. When they are as many, wsgw stops reading from the client. |
+| `WSGW_RELAY_ENQUEUE_TIMEOUT` | `PT40S` | How long the next frame waits for space then, before it is dropped. |
+| `WSGW_RELAY_RESPONSE_TIMEOUT` | `PT10S` | How long the backend has to answer `POST /ws/message/{id}` or `POST /ws/disconnected/{id}`, before wsgw tries again. At most 15 seconds, wsgw's limit for any call to the backend. |
+| `WSGW_MAX_RELAY_RETRIES` | `2` | How many times such a call is retried after a timeout, before it is given up. Can be `0`. |
+| `WSGW_RELAY_RETRY_INTERVAL` | `PT0.5S` | The wait before each retry. |
+| `WSGW_RELAY_RETRY_BUDGET` | `0.1` | The share of these calls that may be retries, from `0` to `1`, over all connections of a wsgw instance. |
+| `WSGW_RELAY_RETRY_BUDGET_WINDOW` | `PT30S` | The share is counted in consecutive windows of this length. The first retry in each is always allowed. |
 | `WSGW_ACK_NEW_CONN_WITH_CONN_ID` | `false` | Return the connection ID as the `X-WSGW-CONNECTION-ID` header on the `GET /connect` response. |
 | `WSGW_LOAD_BALANCER_ADDRESS` | `""` | Allowed `Origin` for the WS handshake. *Slated for removal.* |
 | `WSGW_OTLP_ENDPOINT` | `""` | OTLP/HTTP exporter endpoint for traces & metrics. Empty disables OTel export. |
@@ -172,6 +179,27 @@ To watch:
 - `wsgw_send_lock_timeouts_total`: the `429`s.
 - `wsgw_push_attempts_total`, by `outcome`: `delivered`, `gone`, `send_lock_timeout`, `shed` (the `503`s), `write_error`, and `canceled` when the backend stopped waiting.
 - `wsgw_registration_waits_total`: connections a push had to wait for. A benign race. `wsgw_registration_timeouts_total`: connections given up on, because they took too long to establish.
+
+### Backpressure on client frames
+
+wsgw relays the frames of a client to the backend one at a time and in order (`POST /ws/message/{id}`). Those that the client sends in the meantime wait in a queue, one per connection. The settings and metrics have the names of the [Java version](https://github.com/pdkovacs/wsgw-jakarta), whose `docs/backpressure.md` specifies them.
+
+- When `WSGW_APPWARD_DISPATCHER_QUEUE_SIZE` frames are waiting, wsgw stops reading from the client, so that TCP holds the client back. If there is still no space after `WSGW_RELAY_ENQUEUE_TIMEOUT`, the frame that wsgw read last is dropped, and reading goes on. The connection is never closed for this.
+- A frame that the backend doesn't answer within `WSGW_RELAY_RESPONSE_TIMEOUT` is sent again, up to `WSGW_MAX_RELAY_RETRIES` times, and then dropped. The backend may have processed it all the same.
+- When most calls time out, retries only add to the load. Once they reach `WSGW_RELAY_RETRY_BUDGET` of the calls, frames are dropped without a retry.
+- A frame that the backend refuses (not `2xx`), or that doesn't reach it (refused, reset, unknown host), is dropped without a retry.
+- One slow frame can hold up the ones behind it for `(retries + 1) × response timeout + retries × interval`: 31 seconds by default. Keep `WSGW_RELAY_ENQUEUE_TIMEOUT` longer than that, or one slow frame on a busy connection makes others drop.
+
+The client doesn't hear of any of this, so watch the metrics:
+
+- `wsgw_relay_buffer_connections`, by `fill`: connections whose queue is `empty`, `low` (up to half full), `high` or `full`. A growing share of `high` and `full` is the early warning.
+- `wsgw_relay_enqueue_wait_seconds` and `wsgw_relay_enqueue_drops_total`: how long frames waited for space in a full queue, and those dropped.
+- `wsgw_relay_latency_seconds`, by `phase` as for connects: how long the backend takes to accept a frame, timeouts included.
+- `wsgw_relay_attempts_total` and `wsgw_relay_retries_total`: all calls, and the retries among them.
+- `wsgw_relay_retry_exhaustions_total` and `wsgw_relay_retry_budget_drops_total`: frames dropped because their retries ran out, or because the budget was spent.
+- `wsgw_relay_failures_total`, by `reason`: `4xx`, `5xx` and `other` answers, and `unreachable`.
+
+These count the disconnect notifications, too.
 
 ## Observability
 

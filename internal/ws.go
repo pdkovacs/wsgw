@@ -32,15 +32,12 @@ type connection struct {
 	// sendLockTimeoutBreaker sheds the pushes to this connection when too many of them time out on sendLock.
 	sendLockTimeoutBreaker *circuitBreaker
 
-	fromClient chan string
 	connClosed chan websocket.CloseError
 	readErr    chan error
 	// closeRequested is closed when the connection is to end: the app asked for it (POST /disconnect/{id}), or a
 	// write to the client failed.
 	closeRequested chan struct{}
 	closeOnce      sync.Once
-	// done is closed when the connection's message loop has ended, so that the reader doesn't block on it.
-	done chan struct{}
 	// publishLimiter controls the rate limit applied to the publish endpoint.
 	//
 	// Defaults to one publish every 100ms with a burst of 8.
@@ -53,11 +50,9 @@ func newConnection(connId ConnectionID, breaker *circuitBreaker) *connection {
 		state:                  newConnState(),
 		sendLock:               make(chan struct{}, 1),
 		sendLockTimeoutBreaker: breaker,
-		fromClient:             make(chan string),
 		connClosed:             make(chan websocket.CloseError, 1),
 		readErr:                make(chan error, 1),
 		closeRequested:         make(chan struct{}),
-		done:                   make(chan struct{}),
 		publishLimiter:         rate.NewLimiter(rate.Every(time.Millisecond*100), 8),
 	}
 }
@@ -208,8 +203,6 @@ type wsIO interface {
 	Read(ctx context.Context) (string, error)
 }
 
-type onMgsReceivedFunc func(c context.Context, msg string) error
-
 // register puts a new connection in the registry, before it has its WebSocket. It is called before the app learns of the
 // connection's id, so that a push the app sends for it always finds it.
 func (wsconns *wsConnections) register(connId ConnectionID) *connection {
@@ -249,25 +242,28 @@ func (wsconns *wsConnections) remove(conn *connection) {
 	wsconns.deleteConnection(conn)
 }
 
-// processMessages handles the traffic of an open connection until it ends, and then removes the connection.
+// processMessages handles the traffic of an open connection until it ends, and then removes the connection. It starts
+// the relay, and puts the client's frames in its buffer. That goes on until the WebSocket is closed, which is up to the
+// caller: the relay ends after that.
 func (wsconns *wsConnections) processMessages(
 	ctx context.Context,
 	conn *connection,
-	onMessageFromClient onMgsReceivedFunc,
+	relay *relay,
 ) error {
 	logger := zerolog.Ctx(ctx).With().Str("unit", "wsConnections.processMessages").Str(ConnectionIDKey, string(conn.id)).Logger()
 
 	defer func() {
 		// Before the caller closes the WebSocket, so that late pushes get 410 instead of a failed write.
 		wsconns.remove(conn)
-		close(conn.done)
 		logger.Debug().Msg("connection removed")
 	}()
 
 	wsconns.metrics.activeConnections.Add(ctx, 1)
 	defer wsconns.metrics.activeConnections.Add(ctx, -1)
 
+	relay.start(ctx)
 	go func() {
+		defer relay.noMoreFrames()
 		for {
 			msgRead, errRead := conn.wsIo.Read(ctx)
 			if errRead != nil {
@@ -279,7 +275,7 @@ func (wsconns *wsConnections) processMessages(
 				}
 				conn.wsIo.Close()
 				if !errors.Is(errRead, context.Canceled) && !errors.Is(errRead, context.DeadlineExceeded) {
-					logger.Error().Err(errRead).Msg("read-error, closing...")
+					logger.Debug().Err(errRead).Msg("read-error, closing...")
 					wsconns.metrics.readErrors.Add(ctx, 1)
 				} else {
 					logger.Debug().Err(errRead).Msg("read: context done, closing...")
@@ -287,62 +283,32 @@ func (wsconns *wsConnections) processMessages(
 				conn.readErr <- errRead
 				return
 			}
-			select {
-			case conn.fromClient <- msgRead:
-			case <-conn.done:
-				return
-			}
+			relay.enqueue(ctx, msgRead)
 		}
 	}()
 
-	for {
-		select {
-		case msg := <-conn.fromClient:
-			logger.Debug().Str("clientMsg", msg).Msg("select: msg from client")
-			sendToAppErr := onMessageFromClient(ctx, msg)
-			if sendToAppErr != nil {
-				if err := wsconns.writeAppRefusal(ctx, conn, sendToAppErr.Error()); err != nil {
-					logger.Error().Err(err).Msg("select: failed to send the app's refusal to the client")
-					return err
-				}
-			}
-		case closeError := <-conn.connClosed:
-			if closeError.Code == websocket.StatusNormalClosure {
-				logger.Debug().Msg("select: StatusNormalClosure")
-				return nil
-			}
-			if closeError.Code == websocket.StatusGoingAway {
-				logger.Debug().Msg("select: socket closed with StatusGoingAway")
-				return nil
-			}
-			logger.Error().Err(closeError).Msg("select: socket closed abnormaly")
-			return fmt.Errorf("select: socket closed abnormaly: %w", closeError)
-		case <-conn.closeRequested:
-			logger.Debug().Msg("select: the connection is to be closed")
+	select {
+	case closeError := <-conn.connClosed:
+		if closeError.Code == websocket.StatusNormalClosure {
+			logger.Debug().Msg("select: StatusNormalClosure")
 			return nil
-		case err := <-conn.readErr:
-			logger.Debug().Err(err).Msg("select: read error, closing")
-			return err
-		case <-ctx.Done():
-			logger.Debug().Msg("select: context is done")
-			return ctx.Err()
 		}
-	}
-}
-
-// writeAppRefusal sends the client the error of the app's refusal of one of its frames. It takes the send lock as a
-// push does, but isn't a push: a timeout only drops the text, and isn't counted.
-func (wsconns *wsConnections) writeAppRefusal(ctx context.Context, conn *connection, text string) error {
-	acquired, err := conn.acquireSendLock(ctx, wsconns.settings.SendLockTimeout)
-	if err != nil {
-		return err
-	}
-	if !acquired {
-		zerolog.Ctx(ctx).Info().Str(ConnectionIDKey, string(conn.id)).Msg("dropped the app's refusal: the send path is busy")
+		if closeError.Code == websocket.StatusGoingAway {
+			logger.Debug().Msg("select: socket closed with StatusGoingAway")
+			return nil
+		}
+		logger.Debug().Err(closeError).Msg("select: socket closed abnormaly")
+		return fmt.Errorf("select: socket closed abnormaly: %w", closeError)
+	case <-conn.closeRequested:
+		logger.Debug().Msg("select: the connection is to be closed")
 		return nil
+	case err := <-conn.readErr:
+		logger.Debug().Err(err).Msg("select: read error, closing")
+		return err
+	case <-ctx.Done():
+		logger.Debug().Msg("select: context is done")
+		return ctx.Err()
 	}
-	defer conn.releaseSendLock()
-	return writeWithTimeout(ctx, wsconns.clientWriteTimeout, conn.wsIo, text)
 }
 
 // deleteConnection removes the connection from the registry, unless another connection has its id by now.

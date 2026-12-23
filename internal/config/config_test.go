@@ -36,3 +36,27 @@ func TestParseDuration(t *testing.T) {
 		require.Error(t, err, text)
 	}
 }
+
+func TestRelaySettings(t *testing.T) {
+	require.Equal(t, DefaultRelaySettings, GetConfig(nil).Relay)
+
+	t.Setenv("WSGW_APPWARD_DISPATCHER_QUEUE_SIZE", "20")
+	t.Setenv("WSGW_RELAY_ENQUEUE_TIMEOUT", "PT1S")
+	t.Setenv("WSGW_RELAY_RESPONSE_TIMEOUT", "PT2S")
+	t.Setenv("WSGW_MAX_RELAY_RETRIES", "0")
+	t.Setenv("WSGW_RELAY_RETRY_INTERVAL", "PT0.1S")
+	t.Setenv("WSGW_RELAY_RETRY_BUDGET", "0.25")
+	t.Setenv("WSGW_RELAY_RETRY_BUDGET_WINDOW", "PT1M")
+	require.Equal(t, RelaySettings{
+		AppwardDispatcherQueueSize: 20,
+		RelayEnqueueTimeout:        time.Second,
+		RelayResponseTimeout:       2 * time.Second,
+		MaxRelayRetries:            0,
+		RelayRetryInterval:         100 * time.Millisecond,
+		RelayRetryBudget:           0.25,
+		RelayRetryBudgetWindow:     time.Minute,
+	}, GetConfig(nil).Relay)
+
+	t.Setenv("WSGW_RELAY_RETRY_BUDGET", "10")
+	require.Panics(t, func() { GetConfig(nil) })
+}

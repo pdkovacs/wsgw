@@ -21,6 +21,7 @@ type Config struct {
 	MaxPushBytes          int
 	Push                  PushSettings
 	Connect               ConnectSettings
+	Relay                 RelaySettings
 	AckNewConnWithConnId  bool
 	LoadBalancerAddress   string // TODO: remove this
 	OtlpEndpoint          string
@@ -81,6 +82,38 @@ var DefaultConnectSettings = ConnectSettings{
 	ConnectWaitTimeout:             10 * time.Second,
 }
 
+// RelaySettings are the knobs of the RELAY flow, with the names and defaults of wsgw-jakarta (docs/backpressure.md,
+// section 2.5 there).
+type RelaySettings struct {
+	// AppwardDispatcherQueueSize bounds the frames of one connection that wait to be relayed to the app.
+	AppwardDispatcherQueueSize int
+	// RelayEnqueueTimeout is how long a frame waits for space in that queue, with reading from the client stopped,
+	// before it is dropped. The default covers the longest stall that one slow message can cause with the other
+	// defaults: 3 x 10 s + 2 x 0.5 s.
+	RelayEnqueueTimeout time.Duration
+	// RelayResponseTimeout is how long the gateway waits for the app to accept a relayed message.
+	RelayResponseTimeout time.Duration
+	// MaxRelayRetries is how many times a message is sent again after a timeout, before it is dropped. It can be 0.
+	MaxRelayRetries int
+	// RelayRetryInterval is how long the gateway waits before each retry.
+	RelayRetryInterval time.Duration
+	// RelayRetryBudget is the share of the relay attempts within one RelayRetryBudgetWindow that may be retries, over
+	// all connections: from 0 to 1. The first retry in each window is always allowed.
+	RelayRetryBudget       float64
+	RelayRetryBudgetWindow time.Duration
+}
+
+// DefaultRelaySettings are wsgw-jakarta's defaults.
+var DefaultRelaySettings = RelaySettings{
+	AppwardDispatcherQueueSize: 1024,
+	RelayEnqueueTimeout:        40 * time.Second,
+	RelayResponseTimeout:       10 * time.Second,
+	MaxRelayRetries:            2,
+	RelayRetryInterval:         500 * time.Millisecond,
+	RelayRetryBudget:           0.1,
+	RelayRetryBudgetWindow:     30 * time.Second,
+}
+
 // DefaultPushSettings are wsgw-jakarta's defaults.
 var DefaultPushSettings = PushSettings{
 	RegistrationWaitTimeout:          10 * time.Second,
@@ -115,6 +148,7 @@ func GetConfig(args []string) Config {
 		MaxPushBytes:          positiveInt(k, "MAX_PUSH_BYTES", DefaultMaxPushBytes),
 		Push:                  readPushSettings(k),
 		Connect:               readConnectSettings(k),
+		Relay:                 readRelaySettings(k),
 		AckNewConnWithConnId:  k.Bool("ACK_NEW_CONN_WITH_CONN_ID"),
 		LoadBalancerAddress:   k.String("LOAD_BALANCER_ADDRESS"),
 		OtlpEndpoint:          k.String("OTLP_ENDPOINT"),
@@ -128,13 +162,31 @@ func GetConfig(args []string) Config {
 // positiveInt returns the setting's value, or defaultValue if it isn't set. It panics if the value isn't a positive
 // integer, so that a mistyped setting stops the gateway at startup instead of being replaced with the default.
 func positiveInt(k *koanf.Koanf, key string, defaultValue int) int {
+	return intAtLeast(k, key, 1, defaultValue)
+}
+
+// intAtLeast is positiveInt with another lower limit.
+func intAtLeast(k *koanf.Koanf, key string, least int, defaultValue int) int {
 	if !k.Exists(key) {
 		return defaultValue
 	}
 	text := k.String(key)
 	value, err := strconv.Atoi(text)
-	if err != nil || value < 1 {
-		panic(fmt.Sprintf("%s%s must be a positive integer, not %q", envNamePrefix, key, text))
+	if err != nil || value < least {
+		panic(fmt.Sprintf("%s%s must be an integer, at least %d, not %q", envNamePrefix, key, least, text))
+	}
+	return value
+}
+
+// floatBetween0And1 returns the setting's value, or defaultValue if it isn't set. It panics if the value isn't a number from 0 to 1.
+func floatBetween0And1(k *koanf.Koanf, key string, defaultValue float64) float64 {
+	if !k.Exists(key) {
+		return defaultValue
+	}
+	text := k.String(key)
+	value, err := strconv.ParseFloat(text, 64)
+	if err != nil || !(value >= 0 && value <= 1) { // NaN is refused, too
+		panic(fmt.Sprintf("%s%s must be a number from 0 to 1, not %q", envNamePrefix, key, text))
 	}
 	return value
 }
@@ -157,6 +209,18 @@ func readConnectSettings(k *koanf.Koanf) ConnectSettings {
 		ConnectFailurePreemptThreshold: positiveInt(k, "CONNECT_FAILURE_PREEMPT_THRESHOLD", DefaultConnectSettings.ConnectFailurePreemptThreshold),
 		ConnectPreemptHoldDown:         positiveDuration(k, "CONNECT_PREEMPT_HOLD_DOWN", DefaultConnectSettings.ConnectPreemptHoldDown),
 		ConnectWaitTimeout:             positiveDuration(k, "CONNECT_WAIT_TIMEOUT", DefaultConnectSettings.ConnectWaitTimeout),
+	}
+}
+
+func readRelaySettings(k *koanf.Koanf) RelaySettings {
+	return RelaySettings{
+		AppwardDispatcherQueueSize: positiveInt(k, "APPWARD_DISPATCHER_QUEUE_SIZE", DefaultRelaySettings.AppwardDispatcherQueueSize),
+		RelayEnqueueTimeout:        positiveDuration(k, "RELAY_ENQUEUE_TIMEOUT", DefaultRelaySettings.RelayEnqueueTimeout),
+		RelayResponseTimeout:       positiveDuration(k, "RELAY_RESPONSE_TIMEOUT", DefaultRelaySettings.RelayResponseTimeout),
+		MaxRelayRetries:            intAtLeast(k, "MAX_RELAY_RETRIES", 0, DefaultRelaySettings.MaxRelayRetries),
+		RelayRetryInterval:         positiveDuration(k, "RELAY_RETRY_INTERVAL", DefaultRelaySettings.RelayRetryInterval),
+		RelayRetryBudget:           floatBetween0And1(k, "RELAY_RETRY_BUDGET", DefaultRelaySettings.RelayRetryBudget),
+		RelayRetryBudgetWindow:     positiveDuration(k, "RELAY_RETRY_BUDGET_WINDOW", DefaultRelaySettings.RelayRetryBudgetWindow),
 	}
 }
 

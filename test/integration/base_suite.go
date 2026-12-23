@@ -69,6 +69,7 @@ func (s *baseTestSuite) SetupSuite() {
 		MaxPushBytes:         config.DefaultMaxPushBytes,
 		Push:                 s.pushSettings,
 		Connect:              config.DefaultConnectSettings,
+		Relay:                config.DefaultRelaySettings,
 		AckNewConnWithConnId: true,
 		LoadBalancerAddress:  "",
 	}

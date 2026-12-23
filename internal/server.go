@@ -133,6 +133,7 @@ func createWsgwRequestHandler(configuration config.Config, createConnectionId fu
 			appUrls,
 			wsConns,
 			connectAdmission,
+			newRelays(configuration.Relay, appUrls),
 			configuration.LoadBalancerAddress,
 			createConnectionId,
 			configuration.AckNewConnWithConnId,

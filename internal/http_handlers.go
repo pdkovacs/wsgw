@@ -98,19 +98,13 @@ func stripWSUpgradeHeaders(h http.Header) http.Header {
 	return cleaned
 }
 
-type appConnection struct {
-	id         ConnectionID
-	httpClient http.Client
-}
-
 var errAppConnInternal = errors.New("internalError")
 var errAppUnreachable = errors.New("appUnreachable")
 var errAppTimeout = errors.New("appTimeout")
 var errAppConnAuthn = errors.New("authnError")
 var errAppConnAccepting = errors.New("appError")
 
-// appUnreachableError is errAppUnreachable, with what made the app unreachable. Its text is errAppUnreachable's alone,
-// as it may go back to the client.
+// appUnreachableError is errAppUnreachable, with what made the app unreachable. Its text is errAppUnreachable's alone.
 type appUnreachableError struct{ cause error }
 
 func (e appUnreachableError) Error() string        { return errAppUnreachable.Error() }
@@ -135,124 +129,74 @@ func isSuccess(statusCode int) bool {
 	return statusCode >= 200 && statusCode < 300
 }
 
-// Relays the connection request to the backend's `GET /ws/connect/{connectionId}` endpoint.
+// Relays the connection request to the backend's `GET /ws/connect/{connectionId}` endpoint. It returns nil if the app
+// accepts the connection.
 //
 // The app has waitTimeout to answer, establishing the HTTP connection included; appTimeoutError when it doesn't.
-func relayConnectToApp(requestCtx context.Context, r *http.Request, connId ConnectionID, appUrls applicationURLs, waitTimeout time.Duration) (*appConnection, error) {
+func relayConnectToApp(requestCtx context.Context, r *http.Request, connId ConnectionID, appUrls applicationURLs, waitTimeout time.Duration) error {
 	logger := zerolog.Ctx(r.Context()).With().Logger()
 
-	urlPath := appUrls.connecting(connId)
-
-	appCtx, cancel := context.WithTimeout(requestCtx, waitTimeout)
-	defer cancel()
-	var connected atomic.Bool
-	appCtx = httptrace.WithClientTrace(appCtx, &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
-	})
-
-	response, result, err := sendRequestToApp(appCtx, http.MethodGet, urlPath, nil, r)
+	status, err := sendRequestToApp(requestCtx, http.MethodGet, appUrls.connecting(connId), nil, r.Header, waitTimeout)
 	if err != nil {
-		// Not when the client gave up: that is no timeout of the app's.
-		if isTimeout(err) && requestCtx.Err() == nil {
-			phase := phaseResponse
-			if !connected.Load() {
-				phase = phaseConnect
-			}
-			return nil, appTimeoutError{phase}
-		}
-		return result, err
+		logger.Error().Err(err).AnErr("cause", errors.Unwrap(err)).Msg("failed to send request")
+		return err
 	}
 
-	if response.StatusCode == http.StatusUnauthorized {
+	if status == http.StatusUnauthorized {
 		logger.Info().Msg("Authentication failed")
-		return nil, errAppConnAuthn
+		return errAppConnAuthn
 	}
 
-	if !isSuccess(response.StatusCode) {
-		logger.Info().Msgf("Received status code %d", response.StatusCode)
-		return nil, errAppConnAccepting
+	if !isSuccess(status) {
+		logger.Info().Msgf("Received status code %d", status)
+		return errAppConnAccepting
 	}
 
 	logger.Debug().Msgf("app has accepted: %v", connId)
 
-	return &appConnection{connId, httpClient}, nil
+	return nil
 }
 
-func sendRequestToApp(requestCtx context.Context, method string, urlPath string, body *string, r *http.Request) (*http.Response, *appConnection, error) {
-	logger := zerolog.Ctx(r.Context()).With().Logger()
+// sendRequestToApp sends a request to the app with the client's headers, and returns the status of the answer. The app
+// has timeout to answer, establishing the HTTP connection included. The error is:
+//   - an appTimeoutError if it doesn't;
+//   - an appUnreachableError if there was no answer for any other reason, requestCtx being canceled included;
+//   - errAppConnInternal if there was nothing to send.
+func sendRequestToApp(requestCtx context.Context, method string, url string, body *string, clientHeader http.Header, timeout time.Duration) (status int, err error) {
+	ctx, cancel := context.WithTimeout(requestCtx, timeout)
+	defer cancel()
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
 
 	var bodyReader io.Reader
 	if body != nil {
 		bodyReader = strings.NewReader(*body)
 	}
 
-	request, err := http.NewRequestWithContext(requestCtx, method, urlPath, bodyReader)
+	request, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
 	if err != nil {
-		logger.Error().Err(err).Msgf("failed to create request object")
-		return nil, nil, errAppConnInternal
+		zerolog.Ctx(requestCtx).Error().Err(err).Msg("failed to create request object")
+		return 0, errAppConnInternal
 	}
-	request.Header = stripWSUpgradeHeaders(r.Header)
-
-	monitoring.InjectIntoHeader(requestCtx, request.Header)
-
-	response, requestErr := httpClient.Do(request)
-	if requestErr != nil {
-		logger.Error().Err(requestErr).Msgf("failed to send request")
-		return nil, nil, appUnreachableError{requestErr}
-	}
-	defer cleanupResponse(response)
-	return response, nil, nil
-}
-
-func notifyAppOfDisconnect(ctx context.Context, appUrls applicationURLs, connReqHeader http.Header, appConn *appConnection, logger zerolog.Logger) {
-	urlPath := appUrls.disconnected(appConn.id)
-	logger = logger.With().Str("appUrl", urlPath).Str(ConnectionIDKey, string(appConn.id)).Logger()
-
-	logger.Debug().Msg("BEGIN")
-
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, urlPath, nil)
-	if err != nil {
-		logger.Error().Err(err).Msgf("failed to create request object")
-		return
-	}
-	request.Header = connReqHeader
+	request.Header = stripWSUpgradeHeaders(clientHeader)
 
 	monitoring.InjectIntoHeader(ctx, request.Header)
 
-	response, requestErr := appConn.httpClient.Do(request)
-	if requestErr != nil {
-		logger.Error().Err(requestErr).Msgf("failed to send request")
-		return
-	}
-	defer cleanupResponse(response)
-
-	if !isSuccess(response.StatusCode) {
-		logger.Info().Msgf("Received status code %d", response.StatusCode)
-		return
-	}
-
-	logger.Debug().Msg("END")
-}
-
-// Calls the `POST /ws/message/{connectionId}` endpoint on the backend with "msg" as the body.
-func handleClientMessage(g *gin.Context, appConn *appConnection, messageUrl string) func(c context.Context, msg string) error {
-	return func(c context.Context, msg string) error {
-		logger := zerolog.Ctx(c).With().Str(ConnectionIDKey, string(appConn.id)).Str("func", "handleClientMessage").Logger()
-		logger.Debug().Str("msg", msg).Send()
-
-		response, _, requestErr := sendRequestToApp(c, http.MethodPost, messageUrl, &msg, g.Request)
-		if requestErr != nil {
-			return requestErr
+	response, err := httpClient.Do(request)
+	if err != nil {
+		// Not when the caller gave up: that is no timeout of the app's.
+		if isTimeout(err) && requestCtx.Err() == nil {
+			if connected.Load() {
+				return 0, appTimeoutError{phaseResponse}
+			}
+			return 0, appTimeoutError{phaseConnect}
 		}
-		defer cleanupResponse(response)
-
-		if !isSuccess(response.StatusCode) {
-			logger.Info().Msgf("Received status code %d", response.StatusCode)
-			return fmt.Errorf("probelm while sending message to application")
-		}
-
-		return nil
+		return 0, appUnreachableError{err}
 	}
+	cleanupResponse(response)
+	return response.StatusCode, nil
 }
 
 // connectHandler calls `authenticateClient` if it is not `nil` to authenticate the client,
@@ -261,6 +205,7 @@ func connectHandler(
 	appUrls applicationURLs,
 	ws *wsConnections,
 	admission *connectAdmission,
+	relays *relays,
 	loadBalancerAddress string,
 	createConnectionId func(ctx context.Context) ConnectionID,
 	ackWithNewConnId bool,
@@ -285,7 +230,7 @@ func connectHandler(
 		defer ws.remove(conn)
 
 		start := time.Now()
-		appConn, clientConnectErr := relayConnectToApp(requestContext, g.Request, conn.id, appUrls, admission.settings.ConnectWaitTimeout)
+		clientConnectErr := relayConnectToApp(requestContext, g.Request, conn.id, appUrls, admission.settings.ConnectWaitTimeout)
 		latency := time.Since(start)
 		admitted()
 
@@ -314,12 +259,12 @@ func connectHandler(
 			return
 		}
 
-		logger := zerolog.Ctx(requestContext).With().Str(ConnectionIDKey, string(appConn.id)).Logger()
+		logger := zerolog.Ctx(requestContext).With().Str(ConnectionIDKey, string(conn.id)).Logger()
 
-		// logger = logger.().Str(logging.UnitLogger, "connectHandler").Str(ConnectionIDKey, string(appConn.id)).Logger()
+		// logger = logger.().Str(logging.UnitLogger, "connectHandler").Str(ConnectionIDKey, string(conn.id)).Logger()
 
 		if ackWithNewConnId {
-			g.Writer.Header().Set(ConnectionIDHeaderKey, string(appConn.id))
+			g.Writer.Header().Set(ConnectionIDHeaderKey, string(conn.id))
 		}
 
 		wsConn, subsErr := websocket.Accept(g.Writer, g.Request, &websocket.AcceptOptions{
@@ -330,6 +275,9 @@ func connectHandler(
 			_ = g.Error(subsErr)
 			return
 		}
+
+		// Relays the client's frames to the app, once the connection is open, and then the end of the connection.
+		relay := relays.newRelay(conn.id, g.Request.Header)
 
 		var wsClosedError error
 		defer func() {
@@ -342,19 +290,17 @@ func connectHandler(
 				wsConn.Close(websocket.StatusNormalClosure, "")
 			}
 
-			notifyAppOfDisconnect(clientDisconnectCtx, appUrls, stripWSUpgradeHeaders(g.Request.Header), appConn, logger)
+			// After the frames that the client sent before the end.
+			relay.finish(clientDisconnectCtx)
 
-			if wsClosedError != nil {
-				if errors.Is(wsClosedError, context.Canceled) || errors.Is(wsClosedError, errOpenedTooLate) {
-					return // Done
-				}
-
-				if websocket.CloseStatus(wsClosedError) == websocket.StatusNormalClosure ||
-					websocket.CloseStatus(wsClosedError) == websocket.StatusGoingAway {
-					return
-				}
-
-				logger.Error().Err(wsClosedError).Send()
+			switch {
+			case wsClosedError == nil,
+				errors.Is(wsClosedError, context.Canceled),
+				errors.Is(wsClosedError, context.DeadlineExceeded),
+				errors.Is(wsClosedError, errOpenedTooLate):
+				// An ordinary end
+			default:
+				logger.Error().Err(wsClosedError).Msg("the connection ended with an error")
 			}
 		}()
 
@@ -365,9 +311,9 @@ func connectHandler(
 
 		logger.Debug().Msg("connection open, websocket message processing about to start...")
 
-		wsClosedError = ws.processMessages(requestContext, conn, handleClientMessage(g, appConn, appUrls.message(appConn.id))) // we block here until Error or Done
+		wsClosedError = ws.processMessages(requestContext, conn, relay) // we block here until Error or Done
 
-		logger.Debug().Msgf("websocket message processing finished with %v", wsClosedError)
+		logger.Debug().Err(wsClosedError).Msg("websocket message processing finished")
 	}
 }
 

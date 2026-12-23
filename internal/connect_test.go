@@ -59,7 +59,8 @@ func newGateway(t *testing.T, appUrl string, f *connectFixture) *httptest.Server
 	var lastId atomic.Int64
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
-	engine.GET(string(ConnectPath), connectHandler(&appURLs{baseUrl: appUrl}, f.ws, f.admission, "", func(context.Context) ConnectionID {
+	appUrls := &appURLs{baseUrl: appUrl}
+	engine.GET(string(ConnectPath), connectHandler(appUrls, f.ws, f.admission, newRelays(config.DefaultRelaySettings, appUrls), "", func(context.Context) ConnectionID {
 		return ConnectionID(fmt.Sprintf("conn-%d", lastId.Add(1)))
 	}, false))
 	gateway := httptest.NewServer(engine)

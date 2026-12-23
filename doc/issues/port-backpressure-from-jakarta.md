@@ -1,7 +1,7 @@
 # Port the backpressure handling from wsgw-jakarta
 
 Plan, 2026-12-20. Written for a new session, from a comparison of the two gateways made while working on
-`wsgw-jakarta`. **In progress**: decisions taken on 2026-12-21 (see [Decisions](#decisions)), stages 1 to 3 done (see
+`wsgw-jakarta`. **In progress**: decisions taken on 2026-12-21 (see [Decisions](#decisions)), all four stages done (see
 [Progress](#progress)).
 
 ## Why
@@ -231,6 +231,35 @@ Not ported: the gateway's own `WWW-Authenticate: Basic realm="wsgw"` on a 401 (s
 backpressure, and a Basic challenge could be wrong for backends with other schemes. To be decided on its own.
 
 As in Java, the app's own 429 or 503 to a connect becomes a 502, and its `Retry-After` is lost.
+
+### Stage 4: done on 2026-12-22
+
+- **The relay of a connection** (`internal/relay.go`): a queue of `WSGW_APPWARD_DISPATCHER_QUEUE_SIZE` frames, and a
+  goroutine that sends them to the app one at a time. The connection's reader puts the frames in the queue itself, so
+  while one waits for space, nothing is read from the client. After `WSGW_RELAY_ENQUEUE_TIMEOUT` the frame is dropped.
+- **Decided: the app's refusal no longer reaches the client**, as in Java. The contract has no signal on this hop: a
+  refusal is logged and counted. `writeAppRefusal` is gone, so only pushes take the send lock.
+- **Timeouts and retries**: `WSGW_RELAY_RESPONSE_TIMEOUT` per attempt, `WSGW_MAX_RELAY_RETRIES`,
+  `WSGW_RELAY_RETRY_INTERVAL`, and one budget for the gateway (`internal/retry_budget.go`, a port of Java's). Only
+  timeouts are retried, those in the connect phase included. The global client timeout to the app, 15 s, caps the
+  response timeout, as it does for connects. `sendRequestToApp` now has the time limit and tells the phase, for both
+  connects and relays.
+- **The disconnect notification** goes through the same retries, after the frames still in the queue, as in Java. The
+  WebSocket is closed, and the connection is out of the registry, before that.
+- **The app's `POST /disconnect/{id}` takes effect at once**, also while the app is slow to accept a frame: the
+  connection's loop doesn't call the app any more.
+- **Settings** with Java's names and defaults, in `config.RelaySettings`. The budget must be from 0 to 1, or the gateway
+  doesn't start: Java doesn't check it.
+- **Metrics** with Java's names and tags: `wsgw.relay.buffer.connections`, `wsgw.relay.enqueue.wait`,
+  `wsgw.relay.enqueue.drops`, `wsgw.relay.latency`, `wsgw.relay.attempts`, `wsgw.relay.retries`,
+  `wsgw.relay.retry.exhaustions`, `wsgw.relay.retry.budget.drops`, `wsgw.relay.failures`.
+- **Tests**: `internal/relay_test.go`, over real HTTP and WebSockets, with the metrics read back;
+  `internal/retry_budget_test.go`; `TestRelaySettings` in `internal/config/config_test.go`.
+
+Where Go differs from Java: the queue is a Go channel, which allocates all its places in advance, 16 KiB per connection
+with the default size. Java's queue allocates nothing until frames wait.
+
+Not ported: the relay timeout header, which Java only plans.
 
 ## Afterwards: the cross test
 

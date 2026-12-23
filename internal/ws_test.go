@@ -78,9 +78,10 @@ func open(t *testing.T, ws *wsConnections, conn *connection, client wsIO) <-chan
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	require.NoError(t, ws.open(ctx, conn, client))
+	relay := newRelays(config.DefaultRelaySettings, &appURLs{}).newRelay(conn.id, nil)
 	result := make(chan error, 1)
 	go func() {
-		result <- ws.processMessages(ctx, conn, func(context.Context, string) error { return nil })
+		result <- ws.processMessages(ctx, conn, relay)
 	}()
 	return result
 }
