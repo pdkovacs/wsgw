@@ -222,7 +222,7 @@ app pushes before it answers the connect.
 - **An unreachable app** still gives 502 at once, and is neither a latency sample nor a failure.
 - **Metrics**: `wsgw.connect.inflight`, `wsgw.connect.latency`, `wsgw.connect.timeouts` (by `phase`), all with
   `flow=connect`, `site=gw_to_app`.
-- **Tests**: `internal/connect_test.go`, over real HTTP: 504 in each phase (the metric read back), shedding after the
+- **Tests**: `internal/connect_integration_test.go`, over real HTTP: 504 in each phase (the metric read back), shedding after the
   threshold without reaching the app, 502 for an unreachable app with nothing counted, the in-flight bound and its
   `Retry-After`, and registration timeouts shedding new connections. `internal/latency_estimate_test.go` for the
   estimate.
@@ -253,7 +253,7 @@ As in Java, the app's own 429 or 503 to a connect becomes a 502, and its `Retry-
 - **Metrics** with Java's names and tags: `wsgw.relay.buffer.connections`, `wsgw.relay.enqueue.wait`,
   `wsgw.relay.enqueue.drops`, `wsgw.relay.latency`, `wsgw.relay.attempts`, `wsgw.relay.retries`,
   `wsgw.relay.retry.exhaustions`, `wsgw.relay.retry.budget.drops`, `wsgw.relay.failures`.
-- **Tests**: `internal/relay_test.go`, over real HTTP and WebSockets, with the metrics read back;
+- **Tests**: `internal/relay_integration_test.go`, over real HTTP and WebSockets, with the metrics read back;
   `internal/retry_budget_test.go`; `TestRelaySettings` in `internal/config/config_test.go`.
 
 Where Go differs from Java: the queue is a Go channel, which allocates all its places in advance, 16 KiB per connection

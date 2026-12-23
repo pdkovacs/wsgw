@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 	wsgw "wsgw/internal"
 	"wsgw/internal/config"
 	"wsgw/internal/contract"
@@ -37,10 +39,19 @@ func defaultConfiguration(appBaseUrl string) config.Config {
 // conn-1, conn-2 and so on.
 func startGateway(t *testing.T, configuration config.Config, httpClient *http.Client) *httptest.Server {
 	var lastId atomic.Int64
-	gateway := httptest.NewServer(wsgw.NewHandler(configuration, httpClient, func(context.Context) contract.ConnectionID {
+	handler := wsgw.NewHandler(configuration, httpClient, func(context.Context) contract.ConnectionID {
 		return contract.ConnectionID(fmt.Sprintf("conn-%d", lastId.Add(1)))
+	})
+	var running sync.WaitGroup
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		running.Add(1)
+		defer running.Done()
+		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(gateway.Close)
+	// Closing the server doesn't wait for the handlers of WebSockets. What they wait for, such as the clients or a slow
+	// app, is to end first: in cleanups registered after this one.
+	t.Cleanup(running.Wait)
 	return gateway
 }
 
@@ -90,4 +101,15 @@ func (m metrics) byTag(t *testing.T, name string, tag string) map[string]int64 {
 // count returns the metric's value over all attributes.
 func (m metrics) count(t *testing.T, name string) int64 {
 	return m.byTag(t, name, "")[""]
+}
+
+// receive returns the next value from the channel. It fails the test if there is none in time.
+func receive[T any](t *testing.T, ch <-chan T) T {
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(2 * time.Second):
+		t.Fatal("nothing received")
+		panic("unreachable")
+	}
 }
