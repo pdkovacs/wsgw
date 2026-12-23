@@ -11,7 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	wsgw "wsgw/internal"
+	"wsgw/internal/contract"
+	"wsgw/pkgs/logging"
 	"wsgw/pkgs/monitoring"
 	"wsgw/pkgs/version_info"
 	"wsgw/test/e2e/app/internal/config"
@@ -81,7 +82,7 @@ func (s *server) initEndpoints(ctx context.Context, conf config.Config) *gin.Eng
 	}
 
 	rootEngine := gin.Default()
-	rootEngine.Use(wsgw.RequestLogger("e2etest-application"))
+	rootEngine.Use(logging.RequestLogger("e2etest-application"))
 	rootEngine.Use(monitoring.NewOtelTraceExtraction())
 
 	gob.Register(security.SessionData{})
@@ -130,9 +131,9 @@ func (s *server) initEndpoints(ctx context.Context, conf config.Config) *gin.Eng
 
 		wsGroup := authorizedGroup.Group("/ws")
 		wsHandler := newWSHandler(wsConnections)
-		wsGroup.GET(fmt.Sprintf("%s/:%s", wsgw.ConnectPath, wsgw.ConnIdPathParamName), wsHandler.connectWsHandler(wsConnections))
-		wsGroup.POST(fmt.Sprintf("%s/:%s", wsgw.DisonnectedPath, wsgw.ConnIdPathParamName), wsHandler.disconnectWsHandler(wsConnections))
-		wsGroup.POST(fmt.Sprintf("%s/:%s", wsgw.MessagePath, wsgw.ConnIdPathParamName), messageWsHandler())
+		wsGroup.GET(fmt.Sprintf("%s/:%s", contract.ConnectPath, contract.ConnIdPathParamName), wsHandler.connectWsHandler(wsConnections))
+		wsGroup.POST(fmt.Sprintf("%s/:%s", contract.DisconnectedPath, contract.ConnIdPathParamName), wsHandler.disconnectWsHandler(wsConnections))
+		wsGroup.POST(fmt.Sprintf("%s/:%s", contract.MessagePath, contract.ConnIdPathParamName), messageWsHandler())
 
 		authorizedGroup.POST("/longrequest", func(g *gin.Context) {
 			reqCtx := g.Request.Context()

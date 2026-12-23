@@ -10,19 +10,13 @@ import (
 	"time"
 	"wsgw/internal/appclient"
 	"wsgw/internal/config"
+	"wsgw/internal/contract"
 	loadmanagement "wsgw/pkgs/loadmanegement"
 
 	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/rs/zerolog"
 	"go.opentelemetry.io/otel"
-)
-
-// TODO: make this configurable?
-const (
-	connectionIDHeaderKey = "X-WSGW-CONNECTION-ID"
-	ConnIdPathParamName   = ConnectionIDKey
-	connIdPathParamName   = ConnIdPathParamName
 )
 
 type wsIOAdapter struct {
@@ -52,12 +46,6 @@ func (wsIo *wsIOAdapter) Read(ctx context.Context) (string, error) {
 	return string(msg), nil
 }
 
-type applicationURLs interface {
-	connecting(connId ConnectionID) string
-	disconnected(connId ConnectionID) string
-	message(connId ConnectionID) string
-}
-
 var errAppConnAuthn = errors.New("authnError")
 var errAppConnAccepting = errors.New("appError")
 
@@ -65,10 +53,10 @@ var errAppConnAccepting = errors.New("appError")
 // accepts the connection.
 //
 // The app has waitTimeout to answer, establishing the HTTP connection included; appclient.TimeoutError when it doesn't.
-func relayConnectToApp(requestCtx context.Context, app *appclient.Client, r *http.Request, connId ConnectionID, appUrls applicationURLs, waitTimeout time.Duration) error {
+func relayConnectToApp(requestCtx context.Context, app *appclient.Client, r *http.Request, connId contract.ConnectionID, waitTimeout time.Duration) error {
 	logger := zerolog.Ctx(r.Context()).With().Logger()
 
-	status, err := app.Send(requestCtx, http.MethodGet, appUrls.connecting(connId), nil, r.Header, waitTimeout)
+	status, err := app.Send(requestCtx, http.MethodGet, app.ConnectURL(connId), nil, r.Header, waitTimeout)
 	if err != nil {
 		logger.Error().Err(err).AnErr("cause", errors.Unwrap(err)).Msg("failed to send request")
 		return err
@@ -93,12 +81,11 @@ func relayConnectToApp(requestCtx context.Context, app *appclient.Client, r *htt
 // then notifies the application of the new WS connection
 func connectHandler(
 	app *appclient.Client,
-	appUrls applicationURLs,
 	ws *wsConnections,
 	admission *connectAdmission,
 	relays *relays,
 	loadBalancerAddress string,
-	createConnectionId func(ctx context.Context) ConnectionID,
+	createConnectionId func(ctx context.Context) contract.ConnectionID,
 	ackWithNewConnId bool,
 ) gin.HandlerFunc {
 	return func(g *gin.Context) {
@@ -121,7 +108,7 @@ func connectHandler(
 		defer ws.remove(conn)
 
 		start := time.Now()
-		clientConnectErr := relayConnectToApp(requestContext, app, g.Request, conn.id, appUrls, admission.settings.ConnectWaitTimeout)
+		clientConnectErr := relayConnectToApp(requestContext, app, g.Request, conn.id, admission.settings.ConnectWaitTimeout)
 		latency := time.Since(start)
 		admitted()
 
@@ -150,12 +137,12 @@ func connectHandler(
 			return
 		}
 
-		logger := zerolog.Ctx(requestContext).With().Str(ConnectionIDKey, string(conn.id)).Logger()
+		logger := zerolog.Ctx(requestContext).With().Str(contract.ConnectionIDKey, string(conn.id)).Logger()
 
-		// logger = logger.().Str(logging.UnitLogger, "connectHandler").Str(ConnectionIDKey, string(conn.id)).Logger()
+		// logger = logger.().Str(logging.UnitLogger, "connectHandler").Str(contract.ConnectionIDKey, string(conn.id)).Logger()
 
 		if ackWithNewConnId {
-			g.Writer.Header().Set(connectionIDHeaderKey, string(conn.id))
+			g.Writer.Header().Set(contract.ConnectionIDHeaderKey, string(conn.id))
 		}
 
 		wsConn, subsErr := websocket.Accept(g.Writer, g.Request, &websocket.AcceptOptions{
@@ -223,12 +210,12 @@ func pushHandler(ws *wsConnections, maxPushBytes int) gin.HandlerFunc {
 		span.AddEvent("push-request-received")
 		requestContext = tmpCtx
 
-		connectionIdStr := g.Param(connIdPathParamName)
+		connectionIdStr := g.Param(contract.ConnIdPathParamName)
 
-		logger = logger.With().Str(ConnectionIDKey, connectionIdStr).Logger()
+		logger = logger.With().Str(contract.ConnectionIDKey, connectionIdStr).Logger()
 
 		if connectionIdStr == "" {
-			logger.Info().Msgf("Missing path param: %s", connIdPathParamName)
+			logger.Info().Msgf("Missing path param: %s", contract.ConnIdPathParamName)
 			g.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
@@ -259,7 +246,7 @@ func pushHandler(ws *wsConnections, maxPushBytes int) gin.HandlerFunc {
 
 		span.AddEvent("pushing")
 
-		errPush := ws.push(requestContext, bodyAsString, ConnectionID(connectionIdStr))
+		errPush := ws.push(requestContext, bodyAsString, contract.ConnectionID(connectionIdStr))
 		var oload loadmanagement.OverloadError
 		if errors.As(errPush, &oload) {
 			logger.Info().Err(errPush).Msg("shedding the pushes to the connection")
@@ -306,16 +293,16 @@ func retryAfterSeconds(d time.Duration) string {
 // found or not: either way, it doesn't exist any more, or won't for long.
 func disconnectHandler(ws *wsConnections) gin.HandlerFunc {
 	return func(g *gin.Context) {
-		connectionIdStr := g.Param(connIdPathParamName)
-		logger := zerolog.Ctx(g.Request.Context()).With().Str(ConnectionIDKey, connectionIdStr).Logger()
+		connectionIdStr := g.Param(contract.ConnIdPathParamName)
+		logger := zerolog.Ctx(g.Request.Context()).With().Str(contract.ConnectionIDKey, connectionIdStr).Logger()
 
 		if connectionIdStr == "" {
-			logger.Info().Msgf("Missing path param: %s", connIdPathParamName)
+			logger.Info().Msgf("Missing path param: %s", contract.ConnIdPathParamName)
 			g.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
 
-		if ws.disconnect(ConnectionID(connectionIdStr)) {
+		if ws.disconnect(contract.ConnectionID(connectionIdStr)) {
 			logger.Debug().Msg("closing the connection on the app's request")
 		} else {
 			logger.Info().Msg("the app asked to close a connection that doesn't exist")

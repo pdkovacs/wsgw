@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	wsgw "wsgw/internal"
+	"wsgw/internal/contract"
 )
 
 type baseTestSuite struct {
@@ -25,12 +26,12 @@ type baseTestSuite struct {
 	cancel          context.CancelFunc
 	wsGateway       *wsgw.Server
 	mockApp         mockapp.MockApp
-	connIdGenerator func() wsgw.ConnectionID
+	connIdGenerator func() contract.ConnectionID
 	// pushSettings are the gateway's. A suite may change them before it is run.
 	pushSettings config.PushSettings
 	// Fall-back connection-id in case no generator is specified to be used in strictly sequential test cases
 	// testing in isolation the connection setup itself
-	nextConnId wsgw.ConnectionID
+	nextConnId contract.ConnectionID
 }
 
 func NewBaseTestSuite(ctx context.Context) *baseTestSuite {
@@ -76,7 +77,7 @@ func (s *baseTestSuite) SetupSuite() {
 
 	server := wsgw.NewServer(
 		configuration,
-		func(_ context.Context) wsgw.ConnectionID {
+		func(_ context.Context) contract.ConnectionID {
 			if s.connIdGenerator == nil {
 				return s.nextConnId
 			}
@@ -114,7 +115,7 @@ func (s *baseTestSuite) TearDownSuite() {
 	s.cancel()
 }
 
-func (s *baseTestSuite) getCall(connId wsgw.ConnectionID, callIndex int) mock.Call {
+func (s *baseTestSuite) getCall(connId contract.ConnectionID, callIndex int) mock.Call {
 	calls := s.mockApp.GetCalls(connId)
 	return calls[callIndex]
 }

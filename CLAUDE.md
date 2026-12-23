@@ -52,6 +52,8 @@ Tests require a `.test-env` file for environment configuration (see taskfile.yam
 
 - **`internal/ws.go`** — `wsConnections` registry and `connection` struct; each connection has `fromClient`/`fromApp` channels, a rate limiter (1 msg/100ms, burst 8), and a 1024-message buffer
 - **`internal/cluster.go`** — Optional Redis-backed cluster support; when `WSGW_REDIS_HOST` is set, connection ownership is stored in Redis and messages are relayed via HTTP between instances
+- **`internal/appclient/`** — The gateway's HTTP requests to the app
+- **`internal/contract/`** — What the gateway shares with the apps and the clients: endpoint paths, connection id
 - **`internal/config/`** — Environment-based config with `WSGW_` prefix (key vars: `SERVER_HOST`, `SERVER_PORT`, `APP_BASE_URL`, `REDIS_HOST`, `REDIS_PORT`)
 - **`pkgs/logging/`** — Structured logging via zerolog
 - **`pkgs/monitoring/`** — OpenTelemetry metrics and traces (OTLP export)

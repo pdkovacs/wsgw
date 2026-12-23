@@ -15,6 +15,7 @@ import (
 	"time"
 	"wsgw/internal/appclient"
 	"wsgw/internal/config"
+	"wsgw/internal/contract"
 
 	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
@@ -87,8 +88,7 @@ func newRelayFixtureWithClient(t *testing.T, settings config.RelaySettings, http
 
 	gin.SetMode(gin.TestMode)
 	var lastId atomic.Int64
-	app := appclient.New(httpClient)
-	appUrls := &appURLs{baseUrl: f.app.URL}
+	app := appclient.New(f.app.URL, httpClient)
 	ws := newTestConnections(testSettings)
 	engine := gin.New()
 	var handlers sync.WaitGroup
@@ -97,11 +97,11 @@ func newRelayFixtureWithClient(t *testing.T, settings config.RelaySettings, http
 		defer handlers.Done()
 		g.Next()
 	})
-	engine.GET(string(ConnectPath), connectHandler(app, appUrls, ws, newConnectAdmission(testConnectSettings),
-		newRelays(settings, app, appUrls), "", func(context.Context) ConnectionID {
-			return ConnectionID(fmt.Sprintf("conn-%d", lastId.Add(1)))
+	engine.GET(contract.ConnectPath, connectHandler(app, ws, newConnectAdmission(testConnectSettings),
+		newRelays(settings, app), "", func(context.Context) contract.ConnectionID {
+			return contract.ConnectionID(fmt.Sprintf("conn-%d", lastId.Add(1)))
 		}, true))
-	engine.POST(fmt.Sprintf("%s/:%s", disconnectPath, connIdPathParamName), disconnectHandler(ws))
+	engine.POST(fmt.Sprintf("%s/:%s", contract.DisconnectPath, contract.ConnIdPathParamName), disconnectHandler(ws))
 	f.gateway = httptest.NewServer(engine)
 	t.Cleanup(f.gateway.Close)
 	// The server doesn't wait for the handlers of WebSockets. The clients and the stalls end before this.
@@ -115,10 +115,10 @@ type relayClient struct {
 }
 
 func (f *relayFixture) connect(t *testing.T) *relayClient {
-	conn, response, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(f.gateway.URL, "http")+string(ConnectPath), nil)
+	conn, response, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(f.gateway.URL, "http")+contract.ConnectPath, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.CloseNow() })
-	return &relayClient{Conn: conn, id: response.Header.Get(connectionIDHeaderKey)}
+	return &relayClient{Conn: conn, id: response.Header.Get(contract.ConnectionIDHeaderKey)}
 }
 
 func (c *relayClient) send(t *testing.T, msg string) {
@@ -316,7 +316,7 @@ func TestDisconnectWhileTheRelayIsFull(t *testing.T) {
 	receive(t, f.arrived)
 	f.eventuallyFilled(t, 0, 0, 0, 1)
 
-	response, err := http.Post(f.gateway.URL+string(disconnectPath)+"/"+client.id, "", nil)
+	response, err := http.Post(f.gateway.URL+contract.DisconnectPath+"/"+client.id, "", nil)
 	require.NoError(t, err)
 	response.Body.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

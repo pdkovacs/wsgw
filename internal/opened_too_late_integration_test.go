@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 	wsgw "wsgw/internal"
+	"wsgw/internal/contract"
 	"wsgw/pkgs/logging"
 
 	"github.com/coder/websocket"
@@ -40,7 +41,7 @@ func (s *openedTooLateTestSuite) TestPushGivesUpBeforeTheWebSocketIsAccepted() {
 
 	pushStatus := make(chan int, 1)
 	s.mockApp.BeforeAccepting(connId, func() {
-		response, err := s.postToGateway(ctx, fmt.Sprintf("%s/%s", wsgw.MessagePath, connId), strings.NewReader("too early"))
+		response, err := s.postToGateway(ctx, fmt.Sprintf("%s/%s", contract.MessagePath, connId), strings.NewReader("too early"))
 		if s.NoError(err) {
 			pushStatus <- response.StatusCode
 		}

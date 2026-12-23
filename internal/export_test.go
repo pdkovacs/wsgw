@@ -2,11 +2,5 @@ package wsgw
 
 import "context"
 
-// What the integration tests, which are in package wsgw_test, need of the unexported names.
-
-const (
-	ConnectionIDHeaderKey = connectionIDHeaderKey
-	DisconnectPath        = disconnectPath
-)
-
+// Stop is for the integration tests, which are in package wsgw_test.
 func (s *Server) Stop(ctx context.Context) error { return s.stop(ctx) }

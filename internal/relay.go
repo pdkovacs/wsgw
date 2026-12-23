@@ -8,6 +8,7 @@ import (
 	"time"
 	"wsgw/internal/appclient"
 	"wsgw/internal/config"
+	"wsgw/internal/contract"
 	"wsgw/pkgs/monitoring"
 
 	"github.com/rs/zerolog"
@@ -101,7 +102,6 @@ func newRelayMetrics(countByFill func() map[string]int64) relayMetrics {
 type relays struct {
 	settings config.RelaySettings
 	app      *appclient.Client
-	appUrls  applicationURLs
 	budget   *retryBudget
 	metrics  relayMetrics
 
@@ -109,11 +109,10 @@ type relays struct {
 	active    map[*relay]struct{}
 }
 
-func newRelays(settings config.RelaySettings, app *appclient.Client, appUrls applicationURLs) *relays {
+func newRelays(settings config.RelaySettings, app *appclient.Client) *relays {
 	rs := &relays{
 		settings: settings,
 		app:      app,
-		appUrls:  appUrls,
 		budget:   newRetryBudget(settings.RelayRetryBudget, settings.RelayRetryBudgetWindow),
 		active:   make(map[*relay]struct{}),
 	}
@@ -147,7 +146,7 @@ func (rs *relays) countByFill() map[string]int64 {
 // under congestion, and arrive twice after a timeout.
 type relay struct {
 	*relays
-	connId ConnectionID
+	connId contract.ConnectionID
 	// clientHeader is the header of the client's connect request, sent along with every request to the app.
 	clientHeader http.Header
 
@@ -155,7 +154,7 @@ type relay struct {
 	drained sync.WaitGroup
 }
 
-func (rs *relays) newRelay(connId ConnectionID, clientHeader http.Header) *relay {
+func (rs *relays) newRelay(connId contract.ConnectionID, clientHeader http.Header) *relay {
 	return &relay{
 		relays:       rs,
 		connId:       connId,
@@ -175,7 +174,7 @@ func (r *relay) start(ctx context.Context) {
 			if ctx.Err() != nil {
 				continue // the gateway is stopping: only empty the buffer
 			}
-			r.sendToApp(ctx, r.appUrls.message(r.connId), &msg)
+			r.sendToApp(ctx, r.app.MessageURL(r.connId), &msg)
 		}
 	})
 }
@@ -213,7 +212,7 @@ func (r *relay) noMoreFrames() {
 // connection has ended.
 func (r *relay) finish(ctx context.Context) {
 	r.drained.Wait()
-	r.sendToApp(ctx, r.appUrls.disconnected(r.connId), nil)
+	r.sendToApp(ctx, r.app.DisconnectedURL(r.connId), nil)
 
 	r.activeMux.Lock()
 	defer r.activeMux.Unlock()
@@ -278,6 +277,6 @@ func (r *relay) sendToApp(ctx context.Context, url string, body *string) {
 }
 
 func (r *relay) logger(ctx context.Context) *zerolog.Logger {
-	logger := zerolog.Ctx(ctx).With().Str("unit", "relay").Str(ConnectionIDKey, string(r.connId)).Logger()
+	logger := zerolog.Ctx(ctx).With().Str("unit", "relay").Str(contract.ConnectionIDKey, string(r.connId)).Logger()
 	return &logger
 }

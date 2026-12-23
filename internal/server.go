@@ -9,32 +9,23 @@ import (
 	"time"
 	"wsgw/internal/appclient"
 	"wsgw/internal/config"
+	"wsgw/internal/contract"
 	"wsgw/pkgs/logging"
 	"wsgw/pkgs/monitoring"
 	"wsgw/pkgs/version_info"
 
 	"github.com/gin-gonic/gin"
-	"github.com/rs/xid"
 	"github.com/rs/zerolog"
-)
-
-type endpointPath string
-
-const (
-	ConnectPath     endpointPath = "/connect"
-	DisonnectedPath endpointPath = "/disconnected"
-	MessagePath     endpointPath = "/message"
-	disconnectPath  endpointPath = "/disconnect"
 )
 
 type Server struct {
 	server             http.Server
-	createConnectionId func(ctx context.Context) ConnectionID
+	createConnectionId func(ctx context.Context) contract.ConnectionID
 }
 
 func NewServer(
 	configuration config.Config,
-	createConnectionId func(ctx context.Context) ConnectionID,
+	createConnectionId func(ctx context.Context) contract.ConnectionID,
 ) *Server {
 	return &Server{
 		createConnectionId: createConnectionId,
@@ -107,15 +98,15 @@ func (s *Server) stop(ctx context.Context) error {
 	return shutdownErr
 }
 
-func createWsgwRequestHandler(configuration config.Config, createConnectionId func(ctx context.Context) ConnectionID) *gin.Engine {
-	app, err := appclient.NewPooled(configuration.MaxIdleAppConns)
+func createWsgwRequestHandler(configuration config.Config, createConnectionId func(ctx context.Context) contract.ConnectionID) *gin.Engine {
+	app, err := appclient.NewPooled(configuration.AppBaseUrl, configuration.MaxIdleAppConns)
 	if err != nil {
 		panic(err)
 	}
 
 	rootEngine := gin.Default()
 
-	rootEngine.Use(RequestLogger("websocketGatewayServer"))
+	rootEngine.Use(logging.RequestLogger("websocketGatewayServer"))
 
 	rootEngine.Use(monitoring.NewOtelTraceExtraction())
 
@@ -128,18 +119,13 @@ func createWsgwRequestHandler(configuration config.Config, createConnectionId fu
 	// A registration timeout is an establishment that failed, as a connect timeout is.
 	wsConns.onRegistrationTimeout = connectAdmission.establishmentFailed
 
-	appUrls := &appURLs{
-		baseUrl: configuration.AppBaseUrl,
-	}
-
 	rootEngine.GET(
-		string(ConnectPath),
+		contract.ConnectPath,
 		connectHandler(
 			app,
-			appUrls,
 			wsConns,
 			connectAdmission,
-			newRelays(configuration.Relay, app, appUrls),
+			newRelays(configuration.Relay, app),
 			configuration.LoadBalancerAddress,
 			createConnectionId,
 			configuration.AckNewConnWithConnId,
@@ -147,65 +133,14 @@ func createWsgwRequestHandler(configuration config.Config, createConnectionId fu
 	)
 
 	rootEngine.POST(
-		fmt.Sprintf("/message/:%s", connIdPathParamName),
+		fmt.Sprintf("%s/:%s", contract.MessagePath, contract.ConnIdPathParamName),
 		pushHandler(wsConns, configuration.MaxPushBytes),
 	)
 
 	rootEngine.POST(
-		fmt.Sprintf("%s/:%s", disconnectPath, connIdPathParamName),
+		fmt.Sprintf("%s/:%s", contract.DisconnectPath, contract.ConnIdPathParamName),
 		disconnectHandler(wsConns),
 	)
 
 	return rootEngine
-}
-
-type appURLs struct {
-	baseUrl string
-}
-
-func (u *appURLs) connecting(connId ConnectionID) string {
-	return fmt.Sprintf("%s/ws%s/%s", u.baseUrl, ConnectPath, connId)
-}
-
-func (u *appURLs) disconnected(connId ConnectionID) string {
-	return fmt.Sprintf("%s/ws%s/%s", u.baseUrl, DisonnectedPath, connId)
-}
-
-func (u *appURLs) message(connId ConnectionID) string {
-	return fmt.Sprintf("%s/ws%s/%s", u.baseUrl, MessagePath, connId)
-}
-
-func RequestLogger(unitName string) func(g *gin.Context) {
-	return func(g *gin.Context) {
-		start := time.Now()
-
-		r := g.Request
-		l := logging.Get().With().
-			Str("req_xid", xid.New().String()).
-			Str("req_method", g.Request.Method).
-			Str("req_url", g.Request.URL.RequestURI()).
-			Str("req_remote_addr", r.RemoteAddr).
-			Logger()
-		l.Debug().Str("unit", unitName).
-			Str("user_agent", g.Request.UserAgent()).
-			Msg("incoming request starting")
-		g.Request = r.WithContext(l.WithContext(r.Context()))
-
-		defer func() {
-			statusCode := g.Writer.Status()
-
-			panicVal := recover()
-			if panicVal != nil {
-				statusCode = http.StatusInternalServerError // ensure that the status code is updated
-				panic(panicVal)                             // continue panicking
-			}
-
-			l.Info().
-				Int("status_code", statusCode).
-				Dur("elapsed_ms", time.Since(start)).
-				Msg("incoming request finished")
-		}()
-
-		g.Next()
-	}
 }

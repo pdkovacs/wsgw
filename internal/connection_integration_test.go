@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 	wsgw "wsgw/internal"
+	"wsgw/internal/contract"
 	"wsgw/pkgs/logging"
 	"wsgw/test/mockapp"
 
@@ -135,8 +136,8 @@ func (s *connectingTestSuite) TestConnectionsToTheAppAreReused() {
 	const clientCount = 32
 
 	var connIdsMux sync.Mutex
-	connIds := []wsgw.ConnectionID{}
-	s.connIdGenerator = func() wsgw.ConnectionID {
+	connIds := []contract.ConnectionID{}
+	s.connIdGenerator = func() contract.ConnectionID {
 		connId := wsgw.CreateID(ctx)
 		s.mockApp.ExpectConnDisconn(connId)
 		connIdsMux.Lock()
@@ -244,7 +245,7 @@ func (s *connectingTestSuite) TestAppClosesTheConnection() {
 	s.Require().NoError(err)
 	defer wsConn.CloseNow()
 
-	response, err := s.postToGateway(ctx, fmt.Sprintf("%s/%s", wsgw.DisconnectPath, connId), nil)
+	response, err := s.postToGateway(ctx, fmt.Sprintf("%s/%s", contract.DisconnectPath, connId), nil)
 	s.Require().NoError(err)
 	s.Equal(http.StatusNoContent, response.StatusCode)
 
@@ -265,7 +266,7 @@ func (s *connectingTestSuite) TestAppClosesAnUnknownConnection() {
 	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 	defer cancel()
 
-	response, err := s.postToGateway(ctx, fmt.Sprintf("%s/%s", wsgw.DisconnectPath, wsgw.CreateID(ctx)), nil)
+	response, err := s.postToGateway(ctx, fmt.Sprintf("%s/%s", contract.DisconnectPath, wsgw.CreateID(ctx)), nil)
 	s.Require().NoError(err)
 	s.Equal(http.StatusNoContent, response.StatusCode)
 }

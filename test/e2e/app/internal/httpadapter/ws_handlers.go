@@ -3,7 +3,7 @@ package httpadapter
 import (
 	"io"
 	"net/http"
-	wsgw "wsgw/internal"
+	"wsgw/internal/contract"
 	"wsgw/test/e2e/app/internal/config"
 	"wsgw/test/e2e/app/internal/conntrack"
 
@@ -46,7 +46,7 @@ func (ws *WSHandler) connectWsHandler(wsConnections conntrack.WsConnections) fun
 			return
 		}
 
-		if connId := g.Param(wsgw.ConnIdPathParamName); connId != "" {
+		if connId := g.Param(contract.ConnIdPathParamName); connId != "" {
 			logger.Debug().Str("connid", connId).Msg("incoming connection request...")
 
 			addErr := wsConnections.AddConnection(requestCtx, userSessionData.UserInfo.UserId, connId)
@@ -84,7 +84,7 @@ func (ws *WSHandler) disconnectWsHandler(wsConnections conntrack.WsConnections) 
 
 		logger0 = logger0.With().Str("userId", userId).Logger()
 
-		if connId := g.Param(wsgw.ConnIdPathParamName); connId != "" {
+		if connId := g.Param(contract.ConnIdPathParamName); connId != "" {
 			logger := logger0.With().Str("connid", connId).Logger()
 			logger.Debug().Msg("incoming disconnection request...")
 
@@ -109,7 +109,7 @@ func messageWsHandler() func(g *gin.Context) {
 	return func(g *gin.Context) {
 		logger := zerolog.Ctx(g.Request.Context()).With().Logger()
 		req := g.Request
-		if connId := g.Param(wsgw.ConnIdPathParamName); connId != "" {
+		if connId := g.Param(contract.ConnIdPathParamName); connId != "" {
 			bodyAsBytes, readBodyErr := io.ReadAll(req.Body)
 			req.Body.Close()
 			if readBodyErr != nil {
@@ -118,7 +118,7 @@ func messageWsHandler() func(g *gin.Context) {
 			}
 
 			message := parseMessageJSON(bodyAsBytes)
-			logger.Debug().Str(wsgw.ConnectionIDKey, connId).Any("message", message).Msg("message received")
+			logger.Debug().Str(contract.ConnectionIDKey, connId).Any("message", message).Msg("message received")
 		}
 	}
 }

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	wsgw "wsgw/internal"
+	"wsgw/pkgs/logging"
 	"wsgw/pkgs/monitoring"
 	"wsgw/pkgs/version_info"
 	"wsgw/test/e2e/app/pgks/security"
@@ -61,7 +61,7 @@ func initEndpoints(conf config.Config) *gin.Engine {
 	gob.Register(security.SessionData{})
 
 	rootEngine := gin.Default()
-	rootEngine.Use(wsgw.RequestLogger("e2etest-client"))
+	rootEngine.Use(logging.RequestLogger("e2etest-client"))
 	rootEngine.Use(monitoring.NewOtelTraceExtraction())
 	rootEngine.Use(sessions.Sessions("mysession", memstore.NewStore([]byte("secret"))))
 

@@ -11,6 +11,7 @@ import (
 	"time"
 	wsgw "wsgw/internal"
 	"wsgw/internal/config"
+	"wsgw/internal/contract"
 	"wsgw/pkgs/logging"
 	"wsgw/test/mockapp"
 
@@ -39,7 +40,7 @@ func (s *sendMessageTestSuite) TestSendAMessageToApp() {
 	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 	defer cancel()
 
-	s.connIdGenerator = func() wsgw.ConnectionID {
+	s.connIdGenerator = func() contract.ConnectionID {
 		return wsgw.CreateID(ctx)
 	}
 
@@ -77,7 +78,7 @@ func (s *sendMessageTestSuite) TestReceiveAMessageFromApp() {
 	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 	defer cancel()
 
-	s.connIdGenerator = func() wsgw.ConnectionID {
+	s.connIdGenerator = func() contract.ConnectionID {
 		return wsgw.CreateID(ctx)
 	}
 
@@ -202,7 +203,7 @@ func (s *sendMessageTestSuite) TestSendReceiveMessagesFromAppSingleClientOneOff(
 	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 	defer cancel()
 
-	s.connIdGenerator = func() wsgw.ConnectionID {
+	s.connIdGenerator = func() contract.ConnectionID {
 		return wsgw.CreateID(ctx)
 	}
 
@@ -216,7 +217,7 @@ func (s *sendMessageTestSuite) TestSendReceiveMessagesFromAppSingleClientInParal
 	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 	defer cancel()
 
-	s.connIdGenerator = func() wsgw.ConnectionID {
+	s.connIdGenerator = func() contract.ConnectionID {
 		return wsgw.CreateID(ctx)
 	}
 
@@ -253,7 +254,7 @@ func (s *sendMessageTestSuite) TestPushAtTheSizeLimit() {
 			ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 			defer cancel()
 
-			s.connIdGenerator = func() wsgw.ConnectionID {
+			s.connIdGenerator = func() contract.ConnectionID {
 				return wsgw.CreateID(ctx)
 			}
 
@@ -265,7 +266,7 @@ func (s *sendMessageTestSuite) TestPushAtTheSizeLimit() {
 			s.mockApp.On(mockapp.MockMethodDisconnected, client.connectionId)
 
 			message := strings.Repeat("a", config.DefaultMaxPushBytes)
-			response, err := s.postToGateway(ctx, fmt.Sprintf("%s/%s", wsgw.MessagePath, client.connectionId), pushBody(message, lengthAnnounced))
+			response, err := s.postToGateway(ctx, fmt.Sprintf("%s/%s", contract.MessagePath, client.connectionId), pushBody(message, lengthAnnounced))
 			s.Require().NoError(err)
 			s.Equal(http.StatusNoContent, response.StatusCode)
 			s.Equal(message, <-msgFromAppChan)
@@ -284,7 +285,7 @@ func (s *sendMessageTestSuite) TestPushAboveTheSizeLimit() {
 			ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 			defer cancel()
 
-			s.connIdGenerator = func() wsgw.ConnectionID {
+			s.connIdGenerator = func() contract.ConnectionID {
 				return wsgw.CreateID(ctx)
 			}
 
@@ -294,7 +295,7 @@ func (s *sendMessageTestSuite) TestPushAboveTheSizeLimit() {
 			s.mockApp.On(mockapp.MockMethodDisconnected, client.connectionId)
 
 			message := strings.Repeat("a", config.DefaultMaxPushBytes+1)
-			response, err := s.postToGateway(ctx, fmt.Sprintf("%s/%s", wsgw.MessagePath, client.connectionId), pushBody(message, lengthAnnounced))
+			response, err := s.postToGateway(ctx, fmt.Sprintf("%s/%s", contract.MessagePath, client.connectionId), pushBody(message, lengthAnnounced))
 			s.Require().NoError(err)
 			s.Equal(http.StatusRequestEntityTooLarge, response.StatusCode)
 
@@ -318,7 +319,7 @@ func (s *sendMessageTestSuite) TestPushBeforeTheWebSocketIsAccepted() {
 	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 	defer cancel()
 
-	s.connIdGenerator = func() wsgw.ConnectionID {
+	s.connIdGenerator = func() contract.ConnectionID {
 		return wsgw.CreateID(ctx)
 	}
 

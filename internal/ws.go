@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 	"wsgw/internal/config"
+	"wsgw/internal/contract"
 	loadmanagement "wsgw/pkgs/loadmanegement"
 	"wsgw/pkgs/monitoring"
 
@@ -21,7 +22,7 @@ import (
 )
 
 type connection struct {
-	id ConnectionID
+	id contract.ConnectionID
 
 	// wsIo is set by open; read it only once the connection is open.
 	wsIo  wsIO
@@ -44,7 +45,7 @@ type connection struct {
 	publishLimiter *rate.Limiter
 }
 
-func newConnection(connId ConnectionID, breaker *circuitBreaker) *connection {
+func newConnection(connId contract.ConnectionID, breaker *circuitBreaker) *connection {
 	return &connection{
 		id:                     connId,
 		state:                  newConnState(),
@@ -176,7 +177,7 @@ type wsConnections struct {
 	onRegistrationTimeout func()
 
 	wsMapMux sync.Mutex
-	wsMap    map[ConnectionID]*connection
+	wsMap    map[contract.ConnectionID]*connection
 
 	pushesInFlight atomic.Int64
 	metrics        wsMetrics
@@ -192,7 +193,7 @@ func newWsConnections(settings config.PushSettings) *wsConnections {
 		settings:              settings,
 		clientWriteTimeout:    defaultClientWriteTimeout,
 		onRegistrationTimeout: func() {},
-		wsMap:                 make(map[ConnectionID]*connection),
+		wsMap:                 make(map[contract.ConnectionID]*connection),
 		metrics:               newWsMetrics(),
 	}
 }
@@ -205,7 +206,7 @@ type wsIO interface {
 
 // register puts a new connection in the registry, before it has its WebSocket. It is called before the app learns of the
 // connection's id, so that a push the app sends for it always finds it.
-func (wsconns *wsConnections) register(connId ConnectionID) *connection {
+func (wsconns *wsConnections) register(connId contract.ConnectionID) *connection {
 	conn := newConnection(connId, newCircuitBreaker(
 		wsconns.settings.SendLockTimeoutCountWindow,
 		wsconns.settings.SendLockTimeoutsPreemptThreshold,
@@ -250,7 +251,7 @@ func (wsconns *wsConnections) processMessages(
 	conn *connection,
 	relay *relay,
 ) error {
-	logger := zerolog.Ctx(ctx).With().Str("unit", "wsConnections.processMessages").Str(ConnectionIDKey, string(conn.id)).Logger()
+	logger := zerolog.Ctx(ctx).With().Str("unit", "wsConnections.processMessages").Str(contract.ConnectionIDKey, string(conn.id)).Logger()
 
 	defer func() {
 		// Before the caller closes the WebSocket, so that late pushes get 410 instead of a failed write.
@@ -326,7 +327,7 @@ func (wsconns *wsConnections) deleteConnection(conn *connection) {
 //   - errConnectionGone, if the connection doesn't exist, or ended, or didn't finish establishing in time (410);
 //   - errSendLockTimeout, if the send path didn't free up within the send-lock timeout (429);
 //   - an error wrapping errClientWrite, if the write failed (502). The connection is then closed.
-func (wsconns *wsConnections) push(ctx context.Context, msg string, connId ConnectionID) error {
+func (wsconns *wsConnections) push(ctx context.Context, msg string, connId contract.ConnectionID) error {
 	conn, found := wsconns.getConnection(connId)
 	if !found {
 		wsconns.countPush(ctx, "gone")
@@ -412,7 +413,7 @@ func (wsconns *wsConnections) countPush(ctx context.Context, outcome string) {
 }
 
 // disconnect closes the connection on the app's request. It reports whether the connection was found.
-func (wsconns *wsConnections) disconnect(connId ConnectionID) bool {
+func (wsconns *wsConnections) disconnect(connId contract.ConnectionID) bool {
 	conn, found := wsconns.getConnection(connId)
 	if !found {
 		return false
@@ -421,7 +422,7 @@ func (wsconns *wsConnections) disconnect(connId ConnectionID) bool {
 	return true
 }
 
-func (wsconns *wsConnections) getConnection(connId ConnectionID) (*connection, bool) {
+func (wsconns *wsConnections) getConnection(connId contract.ConnectionID) (*connection, bool) {
 	wsconns.wsMapMux.Lock()
 	defer wsconns.wsMapMux.Unlock()
 	conn, ok := wsconns.wsMap[connId]

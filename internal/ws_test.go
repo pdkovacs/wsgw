@@ -12,6 +12,7 @@ import (
 	"time"
 	"wsgw/internal/appclient"
 	"wsgw/internal/config"
+	"wsgw/internal/contract"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -79,7 +80,7 @@ func open(t *testing.T, ws *wsConnections, conn *connection, client wsIO) <-chan
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	require.NoError(t, ws.open(ctx, conn, client))
-	relay := newRelays(config.DefaultRelaySettings, appclient.New(&http.Client{}), &appURLs{}).newRelay(conn.id, nil)
+	relay := newRelays(config.DefaultRelaySettings, appclient.New("", &http.Client{})).newRelay(conn.id, nil)
 	result := make(chan error, 1)
 	go func() {
 		result <- ws.processMessages(ctx, conn, relay)
@@ -88,7 +89,7 @@ func open(t *testing.T, ws *wsConnections, conn *connection, client wsIO) <-chan
 }
 
 // startConnection registers a connection and opens it.
-func startConnection(t *testing.T, ws *wsConnections, connId ConnectionID, client wsIO) (*connection, <-chan error) {
+func startConnection(t *testing.T, ws *wsConnections, connId contract.ConnectionID, client wsIO) (*connection, <-chan error) {
 	conn := ws.register(connId)
 	return conn, open(t, ws, conn, client)
 }
@@ -96,8 +97,8 @@ func startConnection(t *testing.T, ws *wsConnections, connId ConnectionID, clien
 func newTestEngine(ws *wsConnections) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
-	engine.POST(fmt.Sprintf("%s/:%s", MessagePath, connIdPathParamName), pushHandler(ws, 1024))
-	engine.POST(fmt.Sprintf("%s/:%s", disconnectPath, connIdPathParamName), disconnectHandler(ws))
+	engine.POST(fmt.Sprintf("%s/:%s", contract.MessagePath, contract.ConnIdPathParamName), pushHandler(ws, 1024))
+	engine.POST(fmt.Sprintf("%s/:%s", contract.DisconnectPath, contract.ConnIdPathParamName), disconnectHandler(ws))
 	return engine
 }
 
@@ -107,8 +108,8 @@ func post(engine *gin.Engine, path string) *httptest.ResponseRecorder {
 	return recorder
 }
 
-func pushPath(connId ConnectionID) string {
-	return fmt.Sprintf("%s/%s", MessagePath, connId)
+func pushPath(connId contract.ConnectionID) string {
+	return fmt.Sprintf("%s/%s", contract.MessagePath, connId)
 }
 
 // postInBackground pushes without waiting for the answer, which the returned channel gets.
@@ -281,7 +282,7 @@ func TestDisconnectEndsTheConnection(t *testing.T) {
 	ws := newTestConnections(testSettings)
 	_, result := startConnection(t, ws, "to-close", newFakeClient())
 
-	require.Equal(t, http.StatusNoContent, post(newTestEngine(ws), fmt.Sprintf("%s/%s", disconnectPath, "to-close")).Code)
+	require.Equal(t, http.StatusNoContent, post(newTestEngine(ws), fmt.Sprintf("%s/%s", contract.DisconnectPath, "to-close")).Code)
 
 	require.NoError(t, receive(t, result))
 	_, found := ws.getConnection("to-close")

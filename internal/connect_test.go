@@ -12,6 +12,7 @@ import (
 	"time"
 	"wsgw/internal/appclient"
 	"wsgw/internal/config"
+	"wsgw/internal/contract"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -65,10 +66,9 @@ func newGateway(t *testing.T, appUrl string, httpClient *http.Client, f *connect
 	var lastId atomic.Int64
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
-	app := appclient.New(httpClient)
-	appUrls := &appURLs{baseUrl: appUrl}
-	engine.GET(string(ConnectPath), connectHandler(app, appUrls, f.ws, f.admission, newRelays(config.DefaultRelaySettings, app, appUrls), "", func(context.Context) ConnectionID {
-		return ConnectionID(fmt.Sprintf("conn-%d", lastId.Add(1)))
+	app := appclient.New(appUrl, httpClient)
+	engine.GET(contract.ConnectPath, connectHandler(app, f.ws, f.admission, newRelays(config.DefaultRelaySettings, app), "", func(context.Context) contract.ConnectionID {
+		return contract.ConnectionID(fmt.Sprintf("conn-%d", lastId.Add(1)))
 	}, false))
 	gateway := httptest.NewServer(engine)
 	t.Cleanup(gateway.Close)
@@ -77,7 +77,7 @@ func newGateway(t *testing.T, appUrl string, httpClient *http.Client, f *connect
 
 func (f *connectFixture) connect(t *testing.T) *http.Response {
 	client := http.Client{Timeout: 5 * time.Second}
-	response, err := client.Get(f.gateway.URL + string(ConnectPath))
+	response, err := client.Get(f.gateway.URL + contract.ConnectPath)
 	require.NoError(t, err)
 	response.Body.Close()
 	return response
@@ -205,7 +205,7 @@ func TestConnectAboveTheInFlightBound(t *testing.T) {
 	// The first connect takes the only slot, and keeps it: the app doesn't answer.
 	go func() {
 		client := http.Client{}
-		response, err := client.Get(f.gateway.URL + string(ConnectPath))
+		response, err := client.Get(f.gateway.URL + contract.ConnectPath)
 		if err == nil {
 			response.Body.Close()
 		}
@@ -249,7 +249,7 @@ func TestRegistrationTimeoutsShedNewConnections(t *testing.T) {
 	engine := newTestEngine(f.ws)
 
 	for i := range testConnectSettings.ConnectFailurePreemptThreshold + 1 {
-		connId := ConnectionID(fmt.Sprintf("never-registered-%d", i))
+		connId := contract.ConnectionID(fmt.Sprintf("never-registered-%d", i))
 		f.ws.register(connId)
 		require.Equal(t, http.StatusGone, post(engine, pushPath(connId)).Code)
 	}

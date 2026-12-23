@@ -6,7 +6,7 @@ import (
     "errors"
     "fmt"
     "net/http"
-    wsgw "wsgw/internal"
+	"wsgw/internal/contract"
     "wsgw/pkgs/monitoring"
     "wsgw/test/e2e/client/internal/config"
 
@@ -109,7 +109,7 @@ func createBasicAuthnHeader(username string, password string) http.Header {
 }
 
 func wsConnect(ctx context.Context, wsgwUri string, connectOptions *websocket.DialOptions) (*websocket.Conn, *http.Response, error) {
-	endpoint := fmt.Sprintf("ws://%s%s", wsgwUri, wsgw.ConnectPath)
+	endpoint := fmt.Sprintf("ws://%s%s", wsgwUri, contract.ConnectPath)
 	conn, response, err := websocket.Dial(ctx, endpoint, connectOptions)
 	if err != nil {
 		return nil, response, fmt.Errorf("failed to dial %s: %w", endpoint, err)

@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	wsgw "wsgw/internal"
+	"wsgw/internal/contract"
 	"wsgw/pkgs/httppool"
 	"wsgw/pkgs/monitoring"
 	"wsgw/test/e2e/app/internal/config"
@@ -53,7 +53,7 @@ func SendMessage(ctx context.Context, httpClient http.Client, wsgwUrl string, us
 	defer userSpan.End()
 
 	for _, connId := range wsConnIds {
-		url := fmt.Sprintf("%s%s/%s", wsgwUrl, wsgw.MessagePath, connId)
+		url := fmt.Sprintf("%s%s/%s", wsgwUrl, contract.MessagePath, connId)
 		logger := logger0.With().Str("url", url).Logger()
 
 		deviceCtx, deviceSpan := tracer.Start(

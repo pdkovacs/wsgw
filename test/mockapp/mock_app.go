@@ -13,7 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	wsgw "wsgw/internal"
+	"wsgw/internal/contract"
+	"wsgw/pkgs/logging"
 
 	"github.com/gin-gonic/gin"
 	"github.com/rs/zerolog"
@@ -52,16 +53,16 @@ type MockApp interface {
 	Start(ctx context.Context) error
 	GetAppAddress() string
 	Stop(ctx context.Context)
-	SendToClient(ctx context.Context, connId wsgw.ConnectionID, message MessageJSON) error
+	SendToClient(ctx context.Context, connId contract.ConnectionID, message MessageJSON) error
 	// SendToClientVia POSTs the message to a specific wsgw base URL. Used by cluster
 	// tests to deliberately target a non-owner instance and exercise the relay path.
-	SendToClientVia(ctx context.Context, baseUrl string, connId wsgw.ConnectionID, message MessageJSON) error
-	On(methodName string, connId wsgw.ConnectionID, arguments ...any)
-	ExpectConnDisconn(connId wsgw.ConnectionID)
+	SendToClientVia(ctx context.Context, baseUrl string, connId contract.ConnectionID, message MessageJSON) error
+	On(methodName string, connId contract.ConnectionID, arguments ...any)
+	ExpectConnDisconn(connId contract.ConnectionID)
 	// BeforeAccepting makes the app run hook when it is asked to accept the connection, before it answers.
-	BeforeAccepting(connId wsgw.ConnectionID, hook func())
-	GetCalls(connId wsgw.ConnectionID) []mock.Call
-	OnDisconnect(connectionId wsgw.ConnectionID) chan struct{}
+	BeforeAccepting(connId contract.ConnectionID, hook func())
+	GetCalls(connId contract.ConnectionID) []mock.Call
+	OnDisconnect(connectionId contract.ConnectionID) chan struct{}
 	// NewConnectionCount is the number of HTTP connections accepted so far.
 	NewConnectionCount() int64
 }
@@ -185,7 +186,7 @@ func (m *mockApplication) Stop(ctx context.Context) {
 
 func (m *mockApplication) createMockAppRequestHandler() (http.Handler, error) {
 	rootEngine := gin.Default()
-	rootEngine.Use(wsgw.RequestLogger("mockApplication"))
+	rootEngine.Use(logging.RequestLogger("mockApplication"))
 
 	authorizedGroup := rootEngine.Group("/")
 	authorizedGroup.Use(func(g *gin.Context) {
@@ -209,13 +210,13 @@ func (m *mockApplication) createMockAppRequestHandler() (http.Handler, error) {
 
 	ws := authorizedGroup.Group("/ws")
 
-	connIdParam := wsgw.ConnIdPathParamName
+	connIdParam := contract.ConnIdPathParamName
 
-	ws.GET(fmt.Sprintf("%s/:%s", wsgw.ConnectPath, connIdParam), func(g *gin.Context) {
+	ws.GET(fmt.Sprintf("%s/:%s", contract.ConnectPath, connIdParam), func(g *gin.Context) {
 		logger := zerolog.Ctx(g.Request.Context()).With().Logger()
 
 		if g.GetHeader("Authorization") == PushOnConnectCredential {
-			connId := wsgw.ConnectionID(g.Param(connIdParam))
+			connId := contract.ConnectionID(g.Param(connIdParam))
 			pushed := make(chan struct{})
 			go func() {
 				close(pushed)
@@ -238,7 +239,7 @@ func (m *mockApplication) createMockAppRequestHandler() (http.Handler, error) {
 			m.connMocksMux.Lock()
 			mockConn, ok := m.connMocks[connId]
 			if !ok {
-				logger.Info().Str(wsgw.ConnectionIDKey, connId).Msg("No mock for connection yet, creating...")
+				logger.Info().Str(contract.ConnectionIDKey, connId).Msg("No mock for connection yet, creating...")
 				m.connMocks[connId] = newClientPeer()
 				m.connMocksMux.Unlock()
 				g.Status(successStatus(g))
@@ -251,7 +252,7 @@ func (m *mockApplication) createMockAppRequestHandler() (http.Handler, error) {
 		g.Status(successStatus(g))
 	})
 
-	ws.POST(fmt.Sprintf("%s/:%s", wsgw.DisonnectedPath, connIdParam), func(g *gin.Context) {
+	ws.POST(fmt.Sprintf("%s/:%s", contract.DisconnectedPath, connIdParam), func(g *gin.Context) {
 		logger := zerolog.Ctx(g.Request.Context()).With().Logger()
 		res := g
 
@@ -260,7 +261,7 @@ func (m *mockApplication) createMockAppRequestHandler() (http.Handler, error) {
 			mockConn, ok := m.connMocks[connId]
 			m.connMocksMux.Unlock()
 			if !ok {
-				logger.Error().Str(wsgw.ConnectionIDKey, connId).Msg("connection not mocked")
+				logger.Error().Str(contract.ConnectionIDKey, connId).Msg("connection not mocked")
 				res.Status(http.StatusInternalServerError)
 				return
 			}
@@ -269,7 +270,7 @@ func (m *mockApplication) createMockAppRequestHandler() (http.Handler, error) {
 		g.Status(successStatus(g))
 	})
 
-	ws.POST(fmt.Sprintf("%s/:%s", wsgw.MessagePath, connIdParam), func(g *gin.Context) {
+	ws.POST(fmt.Sprintf("%s/:%s", contract.MessagePath, connIdParam), func(g *gin.Context) {
 		logger := zerolog.Ctx(g.Request.Context()).With().Logger()
 		req := g.Request
 		res := g
@@ -286,7 +287,7 @@ func (m *mockApplication) createMockAppRequestHandler() (http.Handler, error) {
 			mockConn, ok := m.connMocks[connId]
 			m.connMocksMux.Unlock()
 			if !ok {
-				logger.Error().Str(wsgw.ConnectionIDKey, connId).Msg("connection not mocked")
+				logger.Error().Str(contract.ConnectionIDKey, connId).Msg("connection not mocked")
 				res.Status(http.StatusInternalServerError)
 				return
 			}
@@ -298,14 +299,14 @@ func (m *mockApplication) createMockAppRequestHandler() (http.Handler, error) {
 	return rootEngine, nil
 }
 
-func (m *mockApplication) OnDisconnect(connId wsgw.ConnectionID) chan struct{} {
+func (m *mockApplication) OnDisconnect(connId contract.ConnectionID) chan struct{} {
 	m.connMocksMux.Lock()
 	mockConn := m.connMocks[string(connId)]
 	m.connMocksMux.Unlock()
 	return mockConn.disconnectNotification
 }
 
-func (m *mockApplication) On(methodName string, connId wsgw.ConnectionID, arguments ...any) {
+func (m *mockApplication) On(methodName string, connId contract.ConnectionID, arguments ...any) {
 	m.connMocksMux.Lock()
 	defer m.connMocksMux.Unlock()
 	if _, ok := m.connMocks[string(connId)]; !ok {
@@ -314,18 +315,18 @@ func (m *mockApplication) On(methodName string, connId wsgw.ConnectionID, argume
 	m.connMocks[string(connId)].On(methodName, arguments...)
 }
 
-func (s *mockApplication) ExpectConnDisconn(connId wsgw.ConnectionID) {
+func (s *mockApplication) ExpectConnDisconn(connId contract.ConnectionID) {
 	s.On(MockMethodConnect, connId)
 	s.On(MockMethodDisconnected, connId)
 }
 
-func (m *mockApplication) BeforeAccepting(connId wsgw.ConnectionID, hook func()) {
+func (m *mockApplication) BeforeAccepting(connId contract.ConnectionID, hook func()) {
 	m.connMocksMux.Lock()
 	defer m.connMocksMux.Unlock()
 	m.acceptHooks[string(connId)] = hook
 }
 
-func (m *mockApplication) GetCalls(connId wsgw.ConnectionID) []mock.Call {
+func (m *mockApplication) GetCalls(connId contract.ConnectionID) []mock.Call {
 	m.connMocksMux.Lock()
 	defer m.connMocksMux.Unlock()
 	if _, ok := m.connMocks[string(connId)]; !ok {
@@ -334,12 +335,12 @@ func (m *mockApplication) GetCalls(connId wsgw.ConnectionID) []mock.Call {
 	return m.connMocks[string(connId)].calls()
 }
 
-func (s *mockApplication) SendToClient(ctx context.Context, connId wsgw.ConnectionID, message MessageJSON) error {
+func (s *mockApplication) SendToClient(ctx context.Context, connId contract.ConnectionID, message MessageJSON) error {
 	return s.SendToClientVia(ctx, s.getwsgwUrl(), connId, message)
 }
 
-func (s *mockApplication) SendToClientVia(ctx context.Context, baseUrl string, connId wsgw.ConnectionID, message MessageJSON) error {
-	url := fmt.Sprintf("%s%s/%s", baseUrl, wsgw.MessagePath, connId)
+func (s *mockApplication) SendToClientVia(ctx context.Context, baseUrl string, connId contract.ConnectionID, message MessageJSON) error {
+	url := fmt.Sprintf("%s%s/%s", baseUrl, contract.MessagePath, connId)
 	req, createReqErr := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(message["message"]))
 	if createReqErr != nil {
 		return createReqErr

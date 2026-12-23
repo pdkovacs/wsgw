@@ -9,6 +9,7 @@ import (
 	"time"
 	wsgw "wsgw/internal"
 	"wsgw/internal/config"
+	"wsgw/internal/contract"
 	"wsgw/pkgs/logging"
 	"wsgw/pkgs/monitoring"
 )
@@ -60,7 +61,7 @@ func main() {
 
 		app := wsgw.NewServer(
 			conf,
-			func(creConnIdCtx context.Context) wsgw.ConnectionID {
+			func(creConnIdCtx context.Context) contract.ConnectionID {
 				return wsgw.CreateID(creConnIdCtx)
 			},
 		)

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 	"wsgw/internal/config"
+	"wsgw/internal/contract"
 	"wsgw/pkgs/httppool"
 	"wsgw/pkgs/monitoring"
 
@@ -51,17 +52,18 @@ func (e TimeoutError) Is(target error) bool { return target == ErrTimeout }
 
 // Client sends requests to the app.
 type Client struct {
+	baseUrl    string
 	httpClient *http.Client
 }
 
-// New returns a client that sends its requests with httpClient.
-func New(httpClient *http.Client) *Client {
-	return &Client{httpClient: httpClient}
+// New returns a client for the app at baseUrl. It sends its requests with httpClient.
+func New(baseUrl string, httpClient *http.Client) *Client {
+	return &Client{baseUrl: baseUrl, httpClient: httpClient}
 }
 
-// NewPooled returns a client that keeps up to maxIdleConns idle HTTP/1.1 connections for reuse, and reports the pool's
+// NewPooled returns a client for the app at baseUrl. It keeps up to maxIdleConns idle HTTP/1.1 connections for reuse, and reports the pool's
 // metrics as wsgw.app.*.
-func NewPooled(maxIdleConns int) (*Client, error) {
+func NewPooled(baseUrl string, maxIdleConns int) (*Client, error) {
 	httpClient, err := httppool.NewClient(httppool.Options{
 		MaxIdleConns: maxIdleConns,
 		Timeout:      requestTimeout,
@@ -71,7 +73,26 @@ func NewPooled(maxIdleConns int) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the HTTP client for the app: %w", err)
 	}
-	return New(httpClient), nil
+	return New(baseUrl, httpClient), nil
+}
+
+// ConnectURL is where the app is asked to accept the connection.
+func (c *Client) ConnectURL(connId contract.ConnectionID) string {
+	return c.url(contract.ConnectPath, connId)
+}
+
+// MessageURL is where the app gets the messages of the connection's client.
+func (c *Client) MessageURL(connId contract.ConnectionID) string {
+	return c.url(contract.MessagePath, connId)
+}
+
+// DisconnectedURL is where the app is told that the connection has ended.
+func (c *Client) DisconnectedURL(connId contract.ConnectionID) string {
+	return c.url(contract.DisconnectedPath, connId)
+}
+
+func (c *Client) url(path string, connId contract.ConnectionID) string {
+	return fmt.Sprintf("%s/ws%s/%s", c.baseUrl, path, connId)
 }
 
 // Send sends a request to the app with the client's headers, and returns the status of the answer. The app has timeout

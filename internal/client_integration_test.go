@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	wsgw "wsgw/internal"
+	"wsgw/internal/contract"
 	"wsgw/test/mockapp"
 
 	"github.com/coder/websocket"
@@ -21,7 +21,7 @@ var defaultConnectOptions = &websocket.DialOptions{
 
 type Client struct {
 	wsConn         *websocket.Conn
-	connectionId   wsgw.ConnectionID
+	connectionId   contract.ConnectionID
 	proxyUrl       string
 	msgFromAppChan chan string
 }
@@ -40,7 +40,7 @@ func (c *Client) connect(ctx context.Context, connectOptions ...*websocket.DialO
 	}
 	c.wsConn = conn
 
-	c.connectionId = wsgw.ConnectionID(httpResponse.Header.Get(wsgw.ConnectionIDHeaderKey))
+	c.connectionId = contract.ConnectionID(httpResponse.Header.Get(contract.ConnectionIDHeaderKey))
 
 	go func() {
 		readFromAppLogger := zerolog.Ctx(ctx).With().Logger()
@@ -79,5 +79,5 @@ func connectTowsgw(ctx context.Context, proxyUrl string, connectOptions ...*webs
 	if connectOptions != nil {
 		options = connectOptions[0]
 	}
-	return websocket.Dial(ctx, fmt.Sprintf("ws://%s%s", proxyUrl, wsgw.ConnectPath), options)
+	return websocket.Dial(ctx, fmt.Sprintf("ws://%s%s", proxyUrl, contract.ConnectPath), options)
 }
