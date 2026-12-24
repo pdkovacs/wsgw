@@ -88,7 +88,7 @@ All configuration is via environment variables, prefixed `WSGW_`.
 | `WSGW_MAX_IDLE_APP_CONNS` | `1024` | Idle HTTP/1.1 connections to the backend kept for reuse, per wsgw instance. See [Tuning](#tuning). |
 | `WSGW_MAX_PUSH_BYTES` | `262144` (256 KiB) | Largest body accepted on `POST /message/{id}`. A larger one is refused with `413`. |
 | `WSGW_SHUTDOWN_TIMEOUT` | `PT20S` | How long the connections have to end after the signal to stop. See [Stopping the gateway](#stopping-the-gateway). |
-| `WSGW_CONNECT_WAIT_TIMEOUT` | `PT10S` | How long the backend has to answer `GET /ws/connect/{id}`, before the client gets `504`. At most 15 seconds, wsgw's limit for any call to the backend. |
+| `WSGW_CONNECT_WAIT_TIMEOUT` | `PT10S` | How long the backend has to answer `GET /ws/connect/{id}`, before the client gets `504`. Keep it below 90 seconds, wsgw's limit for answering any HTTP request: after that, the client can't get the `504`. |
 | `WSGW_MAX_IN_FLIGHT_CONNECTS` | `10000` | Connects awaiting the backend's answer at once. Above it, a connect gets `503`. |
 | `WSGW_DEFAULT_ADMISSION_HOLD_DOWN` | `PT10S` | The `Retry-After` of that `503` when there is no recent connect latency to estimate it from. |
 | `WSGW_CONNECT_FAILURE_COUNT_WINDOW` | `PT30S` | Failed connection establishments are counted in consecutive windows of this length. |
@@ -101,7 +101,7 @@ All configuration is via environment variables, prefixed `WSGW_`.
 | `WSGW_SEND_LOCK_TIMEOUT_PREEMPT_HOLD_DOWN` | `PT30S` | ...for this long. `Retry-After` is the time left, jittered down to as little as half of it. |
 | `WSGW_APPWARD_DISPATCHER_QUEUE_SIZE` | `1024` | Frames from one client that can wait to be relayed to the backend. When they are as many, wsgw stops reading from the client. |
 | `WSGW_RELAY_ENQUEUE_TIMEOUT` | `PT40S` | How long the next frame waits for space then, before it is dropped. |
-| `WSGW_RELAY_RESPONSE_TIMEOUT` | `PT10S` | How long the backend has to answer `POST /ws/message/{id}` or `POST /ws/disconnected/{id}`, before wsgw tries again. At most 15 seconds, wsgw's limit for any call to the backend. |
+| `WSGW_RELAY_RESPONSE_TIMEOUT` | `PT10S` | How long the backend has to answer `POST /ws/message/{id}` or `POST /ws/disconnected/{id}`, before wsgw tries again. |
 | `WSGW_MAX_RELAY_RETRIES` | `2` | How many times such a call is retried after a timeout, before it is given up. Can be `0`. |
 | `WSGW_RELAY_RETRY_INTERVAL` | `PT0.5S` | The wait before each retry. |
 | `WSGW_RELAY_RETRY_BUDGET` | `0.1` | The share of these calls that may be retries, from `0` to `1`, over all connections of a wsgw instance. |

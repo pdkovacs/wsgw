@@ -20,9 +20,6 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// requestTimeout is the upper limit for a whole request, whatever timeout Send is called with.
-const requestTimeout = 15 * time.Second
-
 var ErrInternal = errors.New("internalError")
 var ErrUnreachable = errors.New("appUnreachable")
 var ErrTimeout = errors.New("appTimeout")
@@ -62,11 +59,10 @@ func New(baseUrl string, httpClient *http.Client) *Client {
 }
 
 // NewPooled returns a client for the app at baseUrl. It keeps up to maxIdleConns idle HTTP/1.1 connections for reuse, and reports the pool's
-// metrics as wsgw.app.*.
+// metrics as wsgw.app.*. The HTTP client has no timeout of its own: Send gets one for each request.
 func NewPooled(baseUrl string, maxIdleConns int) (*Client, error) {
 	httpClient, err := httppool.NewClient(httppool.Options{
 		MaxIdleConns: maxIdleConns,
-		Timeout:      requestTimeout,
 		MetricPrefix: "wsgw.app",
 		OtelScope:    config.OtelScope,
 	})

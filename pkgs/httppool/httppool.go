@@ -26,7 +26,7 @@ const IdleConnTimeout = 60 * time.Second
 type Options struct {
 	// MaxIdleConns is the number of idle connections kept to the host: at least 1.
 	MaxIdleConns int
-	// Timeout for the whole request, as in http.Client.
+	// Timeout for the whole request, as in http.Client: none if 0.
 	Timeout time.Duration
 	// MetricPrefix comes before the metrics' names, as in "wsgw.app".
 	MetricPrefix string

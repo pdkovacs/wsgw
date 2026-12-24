@@ -85,9 +85,6 @@ how to start and stop a real server.
 
 Found along the way, and independent of the shutdown:
 
-- **A fixed limit of 15 s on requests to the app** (`requestTimeout` in `internal/appclient/client.go`). It overrides a
-  longer `WSGW_CONNECT_WAIT_TIMEOUT` or `WSGW_RELAY_RESPONSE_TIMEOUT` without a warning. `Send` always gets a timeout of
-  its own, so the fixed one could go.
 - **The overload tools could be a package of their own:** `circuitBreaker`, `latencyEstimate` and `retryBudget` know
   nothing about the gateway. They could join `OverloadError` in `pkgs/loadmanegement`, whose name is misspelt.
 - **`internal/app_errors` is used only by the e2e app**, so it belongs in `test/e2e/app/internal/`.
