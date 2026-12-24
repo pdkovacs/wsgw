@@ -14,7 +14,7 @@ import (
 	"wsgw/pkgs/monitoring"
 	"wsgw/pkgs/version_info"
 	"wsgw/test/e2e/app/pgks/security"
-	"wsgw/test/e2e/client/internal/config"
+	"wsgw/test/e2e/driver/internal/config"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/memstore"
@@ -61,7 +61,7 @@ func initEndpoints(conf config.Config) *gin.Engine {
 	gob.Register(security.SessionData{})
 
 	rootEngine := gin.Default()
-	rootEngine.Use(logging.RequestLogger("e2etest-client"))
+	rootEngine.Use(logging.RequestLogger("e2etest-driver"))
 	rootEngine.Use(monitoring.NewOtelTraceExtraction())
 	rootEngine.Use(sessions.Sessions("mysession", memstore.NewStore([]byte("secret"))))
 

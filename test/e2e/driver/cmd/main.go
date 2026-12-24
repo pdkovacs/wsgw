@@ -8,8 +8,8 @@ import (
 	"time"
 	"wsgw/pkgs/logging"
 	"wsgw/pkgs/monitoring"
-	"wsgw/test/e2e/client/internal"
-	"wsgw/test/e2e/client/internal/config"
+	"wsgw/test/e2e/driver/internal"
+	"wsgw/test/e2e/driver/internal/config"
 
 	"github.com/rs/zerolog"
 )

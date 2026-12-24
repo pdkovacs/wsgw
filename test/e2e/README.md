@@ -27,7 +27,7 @@
 ## Sample test run
 
 ```
-time curl -i -u 'user1:crixcrax1' -X POST 'http://wsgw-e2e-client.internal/run?timeout=5m&user-count=128'
+time curl -i -u 'user1:crixcrax1' -X POST 'http://wsgw-e2e-driver.internal/run?timeout=5m&user-count=128'
 ```
 
 `user-count` is the number of users (and messages) to run with; see `doc/DONE.md` for timings with larger values.
@@ -41,7 +41,7 @@ task e2e:k8s-impl:app NAMESPACE=wsgw-e2e E2EAPP_SCALE=1
 ```
 
 * The instances share their connection tracking (`CONNECTION_TRACKING`, `valkey` by default, or `dynamodb` or `postgres`). `in-memory` works with one instance only, so the task refuses it with more.
-* wsgw and the test client send to `wsgw-e2e-app`, which is Envoy (`deploy/k8s/app/app-proxy.yaml`). Envoy balances per request, round-robin, over the instances behind the headless service `wsgw-e2e-app-pods`. A plain Kubernetes service would balance per TCP connection, and both callers keep theirs open.
+* wsgw and the test driver send to `wsgw-e2e-app`, which is Envoy (`deploy/k8s/app/app-proxy.yaml`). Envoy balances per request, round-robin, over the instances behind the headless service `wsgw-e2e-app-pods`. A plain Kubernetes service would balance per TCP connection, and both callers keep theirs open.
 * Envoy is set up to stay out of the way (`deploy/k8s/app/envoy.yaml`): no request timeout of its own, no retries, and circuit breakers far above any load test. It logs only the responses it made itself, such as a 503 for an instance it couldn't reach; their `response_flags` say why. `task e2e:k8s-impl:app-proxy` redeploys it after a change to its config.
 * Requests per instance, from Envoy's admin interface:
   ```
@@ -52,7 +52,7 @@ task e2e:k8s-impl:app NAMESPACE=wsgw-e2e E2EAPP_SCALE=1
 
 ## Traces
 
-The three deploy tasks (`k8s-impl:single`, `e2e:k8s-impl:app`, `e2e:k8s-impl:client`) switch traces off. wsgw, the test app and the test client would otherwise record spans for every push, which takes about a quarter of the throughput. Switch them on with `TRACES=on`, in all three tasks, or the traces will have gaps:
+The three deploy tasks (`k8s-impl:single`, `e2e:k8s-impl:app`, `e2e:k8s-impl:driver`) switch traces off. wsgw, the test app and the test driver would otherwise record spans for every push, which takes about a quarter of the throughput. Switch them on with `TRACES=on`, in all three tasks, or the traces will have gaps:
 
 ```
 task k8s-all NAMESPACE=wsgw-e2e TRACES=on
@@ -68,7 +68,7 @@ wsgw and the test app write their logs from a background goroutine. `LOG_IN_BACK
 task k8s-all NAMESPACE=wsgw-e2e LOG_IN_BACKGROUND=off
 ```
 
-The test client always writes directly.
+The test driver always writes directly.
 
 ## Connection pool to wsgw
 

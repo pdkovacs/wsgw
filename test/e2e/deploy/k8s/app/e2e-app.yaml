@@ -88,7 +88,7 @@ spec:
             limits:
               memory: "500M"
 ---
-# Headless: its name resolves to every ready instance, for Envoy to balance over. The gateway and the client send to
+# Headless: its name resolves to every ready instance, for Envoy to balance over. The gateway and the driver send to
 # wsgw-e2e-app, which is Envoy.
 apiVersion: v1
 kind: Service

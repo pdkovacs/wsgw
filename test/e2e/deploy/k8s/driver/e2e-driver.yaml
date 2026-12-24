@@ -1,39 +1,39 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: wsgw-e2e-client
+  name: wsgw-e2e-driver
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: wsgw-e2e-client
+      app: wsgw-e2e-driver
   template:
     metadata:
       labels:
-        app: wsgw-e2e-client
+        app: wsgw-e2e-driver
         service.type: application
     spec:
       containers:
-        - name: wsgw-e2e-client
-          image: bitkit/wsgw-e2e-client
+        - name: wsgw-e2e-driver
+          image: bitkit/wsgw-e2e-driver
           imagePullPolicy: Never
           ports:
             - containerPort: 8080
           env:
             - name: LOG_LEVEL
               value: debug
-            - name: E2ECLIENT_SERVER_PORT
+            - name: E2EDRV_SERVER_PORT
               value: "8080"
-            - name: E2ECLIENT_PASSWORD_CREDENTIALS
+            - name: E2EDRV_PASSWORD_CREDENTIALS
               valueFrom:
                 secretKeyRef:
                   name: wsgw-e2e-app-users
                   key: PASSWORD_CREDENTIALS
-            - name: E2ECLIENT_WSGW_URI
+            - name: E2EDRV_WSGW_URI
               value: wsgw:8080
-            - name: E2ECLIENT_APP_SERVICE_URL
+            - name: E2EDRV_APP_SERVICE_URL
               value: http://wsgw-e2e-app:8080
-            - name: E2ECLIENT_DEV_LOG_FILE
+            - name: E2EDRV_DEV_LOG_FILE
               value: "{{.DEV_LOG_FILE}}"
             # Set by TRACES in the task that deploys this: off by default. Without the config map, traces are on
             - name: OTEL_TRACES_SAMPLER
@@ -42,12 +42,12 @@ spec:
                   name: wsgw-traces
                   key: OTEL_TRACES_SAMPLER
                   optional: true
-            - name: E2ECLIENT_OTLP_ENDPOINT
+            - name: E2EDRV_OTLP_ENDPOINT
               value: http://alloy.monitoring.svc.cluster.local:4318
-            - name: E2ECLIENT_OTLP_SERVICE_NAMESPACE
+            - name: E2EDRV_OTLP_SERVICE_NAMESPACE
               value: "bitkit/wsgw"
-            - name: E2ECLIENT_OTLP_SERVICE_NAME
-              value: "e2e-client"
+            - name: E2EDRV_OTLP_SERVICE_NAME
+              value: "e2e-driver"
           resources:
             requests:
               memory: "500M"
@@ -57,10 +57,10 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: wsgw-e2e-client
+  name: wsgw-e2e-driver
 spec:
   selector:
-    app: wsgw-e2e-client
+    app: wsgw-e2e-driver
   ports:
     - protocol: TCP
       port: 8080

@@ -126,20 +126,20 @@ tasks:
       # Envoy reads its config only at start: restart so a change to it takes effect
       - kubectl -n {{.NAMESPACE}} rollout restart deployment/wsgw-e2e-app-proxy
       - kubectl -n {{.NAMESPACE}} rollout status deployment/wsgw-e2e-app-proxy --timeout=120s
-  client:
+  driver:
     cmds:
       - task: userdb
       - task: traces
       - |
-        kubectl -n {{.NAMESPACE}} apply -f ./client/e2e-client.yaml
+        kubectl -n {{.NAMESPACE}} apply -f ./driver/e2e-driver.yaml
 
-        echo "==== Rescaling wsgw-e2e-client, maybe...."
-        client_scale="{{.E2ECLIENT_SCALE}}"
-        if [ -z "$client_scale" ]; then
-          echo "E2ECLIENT_SCALE not set; redploying wsgw-e2e-client with the current scale..."
-          kubectl -n {{.NAMESPACE}} rollout restart deployment wsgw-e2e-client
+        echo "==== Rescaling wsgw-e2e-driver, maybe...."
+        driver_scale="{{.E2EDRV_SCALE}}"
+        if [ -z "$driver_scale" ]; then
+          echo "E2EDRV_SCALE not set; redploying wsgw-e2e-driver with the current scale..."
+          kubectl -n {{.NAMESPACE}} rollout restart deployment wsgw-e2e-driver
         else
-          echo "Rescaling wsgw-e2e-client to $client_scale"
-          kubectl -n {{.NAMESPACE}} scale deployment wsgw-e2e-client --replicas 0
-          kubectl -n {{.NAMESPACE}} scale deployment wsgw-e2e-client --replicas $client_scale
+          echo "Rescaling wsgw-e2e-driver to $driver_scale"
+          kubectl -n {{.NAMESPACE}} scale deployment wsgw-e2e-driver --replicas 0
+          kubectl -n {{.NAMESPACE}} scale deployment wsgw-e2e-driver --replicas $driver_scale
         fi

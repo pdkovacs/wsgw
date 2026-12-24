@@ -15,7 +15,7 @@ import (
 	"wsgw/pkgs/monitoring"
 	"wsgw/test/e2e/app/pgks/dto"
 	"wsgw/test/e2e/app/pgks/security"
-	"wsgw/test/e2e/client/internal/config"
+	"wsgw/test/e2e/driver/internal/config"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"

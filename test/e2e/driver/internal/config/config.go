@@ -26,7 +26,7 @@ type Config struct {
 	OtlpTraceSampleAll    bool
 }
 
-const envNamePrefix = "E2ECLIENT_"
+const envNamePrefix = "E2EDRV_"
 
 func GetConfig(args []string) Config {
 	var k = koanf.New(".")
@@ -91,4 +91,4 @@ func GetInstanceId() string {
 	return instanceId
 }
 
-const OtelScope = "github.com/pdkovacs/wsgw/test/e2e/client"
+const OtelScope = "github.com/pdkovacs/wsgw/test/e2e/driver"

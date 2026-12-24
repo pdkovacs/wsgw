@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"wsgw/internal/contract"
 	"wsgw/pkgs/monitoring"
-	"wsgw/test/e2e/client/internal/config"
+	"wsgw/test/e2e/driver/internal/config"
 
 	"github.com/coder/websocket"
 	"github.com/rs/zerolog"

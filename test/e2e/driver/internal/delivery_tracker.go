@@ -6,7 +6,7 @@ import (
 
 // TODO:
 // For now, recipients will be usernames, but it really should be connectionIds (userDevices aka. destinations).
-// The test-client could actually know of the connectionIds: see WSGW_ACK_NEW_CONN_WITH_CONN_ID (AckNewConnWithConnId)
+// The test driver could actually know of the connectionIds: see WSGW_ACK_NEW_CONN_WITH_CONN_ID (AckNewConnWithConnId)
 type deliveryTracker struct {
 	pendingDeliveries map[string]*message
 	lock              sync.RWMutex

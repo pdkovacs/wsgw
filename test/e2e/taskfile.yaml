@@ -4,9 +4,9 @@ includes:
   app:
     taskfile: ./app/taskfile.yaml
     dir: ./app/
-  client:
-    taskfile: ./client/taskfile.yaml
-    dir: ./client/
+  driver:
+    taskfile: ./driver/taskfile.yaml
+    dir: ./driver/
   k8s-impl:
     taskfile: ./deploy/k8s/taskfile.yaml
     dir: ./deploy/k8s
@@ -36,8 +36,8 @@ tasks:
     cmds:
       - task: app:image
       - task: k8s-impl:app
-      - task: client:image
-      - task: k8s-impl:client
+      - task: driver:image
+      - task: k8s-impl:driver
   aws-deploy:
     cmds:
       - |

@@ -50,7 +50,7 @@ static_resources:
                         - match: { prefix: "/" }
                           route:
                             cluster: app
-                            # Envoy's default is 15s: off, so that the gateway's and the client's own timeouts decide
+                            # Envoy's default is 15s: off, so that the gateway's and the driver's own timeouts decide
                             timeout: 0s
                 http_filters:
                   - name: envoy.filters.http.router

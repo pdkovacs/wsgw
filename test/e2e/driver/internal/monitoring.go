@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 	"wsgw/pkgs/monitoring"
-	"wsgw/test/e2e/client/internal/config"
+	"wsgw/test/e2e/driver/internal/config"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"

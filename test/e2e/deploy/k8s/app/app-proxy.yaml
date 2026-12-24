@@ -39,7 +39,7 @@ spec:
             # Created from envoy.yaml by `task e2e:k8s-impl:app-proxy`
             name: wsgw-e2e-app-proxy-config
 ---
-# Named "wsgw-e2e-app": that is the host the gateway and the client send to, unaware of Envoy. The instances
+# Named "wsgw-e2e-app": that is the host the gateway and the driver send to, unaware of Envoy. The instances
 # themselves are behind wsgw-e2e-app-pods.
 apiVersion: v1
 kind: Service

@@ -79,12 +79,12 @@ tasks:
     cmds:
       - task: image
       - task: e2e:app:image
-      - task: e2e:client:image
+      - task: e2e:driver:image
   k8s-all:
     cmds:
       - task: k8s
       - task: e2e:k8s-impl:app
-      - task: e2e:k8s-impl:client
+      - task: e2e:k8s-impl:driver
   image-k8s-all:
     cmds:
       - task: image-all

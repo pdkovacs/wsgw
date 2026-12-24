@@ -6,11 +6,11 @@ RUN apt-get update \
 
 RUN useradd -u 1101 -m --shell /bin/false wsgw
 
-COPY --chown=root:root --chmod=555 ./wsgw-e2e-client /bin/
+COPY --chown=root:root --chmod=555 ./wsgw-e2e-driver /bin/
 
 LABEL service.type="application"
 EXPOSE 2223
 
 USER wsgw
 
-CMD [ "/bin/wsgw-e2e-client" ]
+CMD [ "/bin/wsgw-e2e-driver" ]
