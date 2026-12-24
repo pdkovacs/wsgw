@@ -15,7 +15,7 @@ func TestAdmissionRetryAfterFollowsTheLatency(t *testing.T) {
 	admission := newConnectAdmission(config.DefaultConnectSettings)
 	admission.jitter = func() float64 { return 1 }
 	for range 100 {
-		admission.latency.record(4 * time.Second)
+		admission.latency.Record(4 * time.Second)
 	}
 	require.Equal(t, "4", admission.admissionRetryAfter())
 
@@ -23,14 +23,14 @@ func TestAdmissionRetryAfterFollowsTheLatency(t *testing.T) {
 	require.Equal(t, "2", admission.admissionRetryAfter())
 
 	fast := newConnectAdmission(config.DefaultConnectSettings)
-	fast.latency.record(time.Millisecond)
+	fast.latency.Record(time.Millisecond)
 	require.Equal(t, "1", fast.admissionRetryAfter())
 }
 
 // A connect that timed out took the whole wait: that counts as a latency, too.
 func TestTimedOutConnectIsALatencySample(t *testing.T) {
 	admission := newConnectAdmission(config.DefaultConnectSettings)
-	require.Zero(t, admission.latency.quantile(1))
+	require.Zero(t, admission.latency.Quantile(1))
 	admission.timedOut(context.Background(), 4*time.Second, appclient.PhaseResponse)
-	require.GreaterOrEqual(t, admission.latency.quantile(1), 4*time.Second)
+	require.GreaterOrEqual(t, admission.latency.Quantile(1), 4*time.Second)
 }

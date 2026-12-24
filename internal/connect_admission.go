@@ -9,6 +9,7 @@ import (
 	"time"
 	"wsgw/internal/appclient"
 	"wsgw/internal/config"
+	"wsgw/pkgs/congestion"
 	"wsgw/pkgs/monitoring"
 
 	"go.opentelemetry.io/otel"
@@ -60,9 +61,9 @@ type connectAdmission struct {
 	settings config.ConnectSettings
 	// breaker counts the establishments that failed: timeouts on the app's connect, and registration timeouts. It
 	// is shared by all connections, unlike the send-lock breaker of each.
-	breaker  *circuitBreaker
+	breaker  *congestion.CircuitBreaker
 	inFlight atomic.Int64
-	latency  *latencyEstimate
+	latency  *congestion.LatencyEstimate
 	jitter   func() float64 // in [0, 1)
 	metrics  connectMetrics
 }
@@ -70,8 +71,8 @@ type connectAdmission struct {
 func newConnectAdmission(settings config.ConnectSettings) *connectAdmission {
 	admission := &connectAdmission{
 		settings: settings,
-		breaker:  newCircuitBreaker(settings.ConnectFailureCountWindow, settings.ConnectFailurePreemptThreshold, settings.ConnectPreemptHoldDown),
-		latency:  newLatencyEstimate(2*time.Minute, 3),
+		breaker:  congestion.NewCircuitBreaker(settings.ConnectFailureCountWindow, settings.ConnectFailurePreemptThreshold, settings.ConnectPreemptHoldDown),
+		latency:  congestion.NewLatencyEstimate(2*time.Minute, 3),
 		jitter:   rand.Float64,
 	}
 	admission.metrics = newConnectMetrics(&admission.inFlight)
@@ -87,7 +88,7 @@ type connectRefusal struct {
 // admit lets a connect in, unless the gateway sheds new connections, or too many connects await the app's answer
 // already. The admitted connect counts as in flight until it calls done, once the app has answered.
 func (a *connectAdmission) admit() (done func(), refusal *connectRefusal) {
-	if remaining, shedding := a.breaker.jitteredRemaining(); shedding {
+	if remaining, shedding := a.breaker.JitteredRemaining(); shedding {
 		return nil, &connectRefusal{retryAfter: retryAfterSeconds(remaining), reason: "too many connect requests"}
 	}
 
@@ -104,18 +105,18 @@ func (a *connectAdmission) admit() (done func(), refusal *connectRefusal) {
 // now, as the 0.9 quantile of the recent connect latencies, or defaultAdmissionHoldDown without any. Jittered down to
 // as little as half of it, and at least 1 s.
 func (a *connectAdmission) admissionRetryAfter() string {
-	exact := a.latency.quantile(admissionQuantile)
+	exact := a.latency.Quantile(admissionQuantile)
 	if exact == 0 {
 		exact = a.settings.DefaultAdmissionHoldDown
 	}
-	fraction := minJitterFraction + a.jitter()*(1-minJitterFraction)
+	fraction := congestion.MinJitterFraction + a.jitter()*(1-congestion.MinJitterFraction)
 	return strconv.Itoa(max(1, int(math.Round(exact.Seconds()*fraction))))
 }
 
 // answered records how long the app took to answer a connect.
 func (a *connectAdmission) answered(ctx context.Context, latency time.Duration) {
 	a.metrics.latency.Record(ctx, latency.Seconds(), metric.WithAttributes(connectOutboundHop...))
-	a.latency.record(latency)
+	a.latency.Record(latency)
 }
 
 // timedOut records a connect that the app didn't answer within the connect-wait timeout. It burned the whole wait, so
@@ -123,11 +124,11 @@ func (a *connectAdmission) answered(ctx context.Context, latency time.Duration) 
 func (a *connectAdmission) timedOut(ctx context.Context, latency time.Duration, phase appclient.Phase) {
 	a.answered(ctx, latency)
 	a.metrics.timeouts.Add(ctx, 1, metric.WithAttributes(append(connectOutboundHop, attribute.String("phase", string(phase)))...))
-	a.breaker.increment()
+	a.breaker.Increment()
 }
 
 // establishmentFailed counts a connection that failed to establish after the app had accepted it: a push gave up
 // waiting for it to open.
 func (a *connectAdmission) establishmentFailed() {
-	a.breaker.increment()
+	a.breaker.Increment()
 }

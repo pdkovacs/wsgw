@@ -1,4 +1,4 @@
-package wsgw
+package congestion
 
 import (
 	"testing"
@@ -7,23 +7,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newTestEstimate(clock *fakeClock) *latencyEstimate {
-	estimate := newLatencyEstimate(2*time.Minute, 3)
+func newTestEstimate(clock *fakeClock) *LatencyEstimate {
+	estimate := NewLatencyEstimate(2*time.Minute, 3)
 	estimate.now = clock.now
 	return estimate
 }
 
 func TestEstimateIsEmptyWithoutSamples(t *testing.T) {
-	require.Zero(t, newTestEstimate(newFakeClock()).quantile(0.9))
+	require.Zero(t, newTestEstimate(newFakeClock()).Quantile(0.9))
 }
 
 func TestEstimateReadsAQuantileBack(t *testing.T) {
 	estimate := newTestEstimate(newFakeClock())
 	for i := 1; i <= 100; i++ {
-		estimate.record(time.Duration(i) * time.Millisecond)
+		estimate.Record(time.Duration(i) * time.Millisecond)
 	}
 
-	q90 := estimate.quantile(0.9)
+	q90 := estimate.Quantile(0.9)
 	require.GreaterOrEqual(t, q90, 90*time.Millisecond)
 	require.LessOrEqual(t, q90, time.Duration(float64(90*time.Millisecond)*latencyBucketGrowth))
 }
@@ -31,8 +31,8 @@ func TestEstimateReadsAQuantileBack(t *testing.T) {
 func TestEstimateCoversTheWholeRange(t *testing.T) {
 	estimate := newTestEstimate(newFakeClock())
 	for _, latency := range []time.Duration{0, time.Microsecond, 3 * time.Second, time.Hour} {
-		estimate.record(latency)
-		q := estimate.quantile(1)
+		estimate.Record(latency)
+		q := estimate.Quantile(1)
 		require.GreaterOrEqual(t, q, latency)
 		require.LessOrEqual(t, q, max(latencyBucketBase, time.Duration(float64(latency)*latencyBucketGrowth)))
 		estimate = newTestEstimate(newFakeClock())
@@ -43,15 +43,15 @@ func TestEstimateCoversTheWholeRange(t *testing.T) {
 func TestEstimateSlides(t *testing.T) {
 	clock := newFakeClock()
 	estimate := newTestEstimate(clock)
-	estimate.record(5 * time.Second)
+	estimate.Record(5 * time.Second)
 
 	clock.advance(80 * time.Second)
-	estimate.record(time.Millisecond)
-	require.Greater(t, estimate.quantile(1), time.Second, "the first sample is still in the window")
+	estimate.Record(time.Millisecond)
+	require.Greater(t, estimate.Quantile(1), time.Second, "the first sample is still in the window")
 
 	clock.advance(40 * time.Second)
-	require.Less(t, estimate.quantile(1), time.Second, "the first sample's slot has slid out")
+	require.Less(t, estimate.Quantile(1), time.Second, "the first sample's slot has slid out")
 
 	clock.advance(2 * time.Minute)
-	require.Zero(t, estimate.quantile(1), "all slots have slid out")
+	require.Zero(t, estimate.Quantile(1), "all slots have slid out")
 }

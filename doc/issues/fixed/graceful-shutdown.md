@@ -85,8 +85,6 @@ how to start and stop a real server.
 
 Found along the way, and independent of the shutdown:
 
-- **The overload tools could be a package of their own:** `circuitBreaker`, `latencyEstimate` and `retryBudget` know
-  nothing about the gateway. They could join `OverloadError` in `pkgs/loadmanegement`, whose name is misspelt.
 - **`internal/app_errors` is used only by the e2e app**, so it belongs in `test/e2e/app/internal/`.
 - **`wsIOAdapter.CloseRead`** (`internal/http_handlers.go`) isn't used.
 - **`CLAUDE.md` describes `internal/cluster.go`**, which doesn't exist.

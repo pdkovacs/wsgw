@@ -1,4 +1,4 @@
-package wsgw
+package congestion
 
 import (
 	"math/rand/v2"
@@ -6,16 +6,16 @@ import (
 	"time"
 )
 
-// minJitterFraction: Retry-After is jittered to a random fraction in [minJitterFraction, 1.0] of the true remaining
+// MinJitterFraction: Retry-After is jittered to a random fraction in [MinJitterFraction, 1.0] of the true remaining
 // hold-down, so that callers shed at different points during one hold-down don't all come back at the same instant.
-const minJitterFraction = 0.5
+const MinJitterFraction = 0.5
 
-// circuitBreaker counts events in consecutive windows of windowSize. Once the count within a window exceeds
+// CircuitBreaker counts events in consecutive windows of windowSize. Once the count within a window exceeds
 // threshold, it breaks for holdDown: callers are to shed load until it ends. A port of wsgw-jakarta's CircuitBreaker.
 //
 // The windows are fixed, not sliding: the count restarts from zero when a window ends, so a burst that straddles two
 // windows is counted as two smaller ones.
-type circuitBreaker struct {
+type CircuitBreaker struct {
 	windowSize time.Duration
 	threshold  int
 	holdDown   time.Duration
@@ -28,8 +28,9 @@ type circuitBreaker struct {
 	breakingSince time.Time
 }
 
-func newCircuitBreaker(windowSize time.Duration, threshold int, holdDown time.Duration) *circuitBreaker {
-	return &circuitBreaker{
+// NewCircuitBreaker returns a breaker that isn't breaking.
+func NewCircuitBreaker(windowSize time.Duration, threshold int, holdDown time.Duration) *CircuitBreaker {
+	return &CircuitBreaker{
 		windowSize: windowSize,
 		threshold:  threshold,
 		holdDown:   holdDown,
@@ -38,9 +39,9 @@ func newCircuitBreaker(windowSize time.Duration, threshold int, holdDown time.Du
 	}
 }
 
-// increment counts one event. It returns the hold-down remaining, and true, if the breaker is breaking, either from
+// Increment counts one event. It returns the hold-down remaining, and true, if the breaker is breaking, either from
 // before or because of this event.
-func (cb *circuitBreaker) increment() (time.Duration, bool) {
+func (cb *CircuitBreaker) Increment() (time.Duration, bool) {
 	cb.mux.Lock()
 	defer cb.mux.Unlock()
 
@@ -62,27 +63,27 @@ func (cb *circuitBreaker) increment() (time.Duration, bool) {
 	return 0, false
 }
 
-// remaining returns the hold-down remaining, and true, if the breaker is breaking.
-func (cb *circuitBreaker) remaining() (time.Duration, bool) {
+// Remaining returns the hold-down remaining, and true, if the breaker is breaking.
+func (cb *CircuitBreaker) Remaining() (time.Duration, bool) {
 	cb.mux.Lock()
 	defer cb.mux.Unlock()
 	return cb.remainingLocked(cb.now())
 }
 
-// jitteredRemaining is the value to send as Retry-After: remaining, scaled down by a random fraction in
-// [minJitterFraction, 1.0].
-func (cb *circuitBreaker) jitteredRemaining() (time.Duration, bool) {
+// JitteredRemaining is the value to send as Retry-After: Remaining, scaled down by a random fraction in
+// [MinJitterFraction, 1.0].
+func (cb *CircuitBreaker) JitteredRemaining() (time.Duration, bool) {
 	cb.mux.Lock()
 	defer cb.mux.Unlock()
 	exact, breaking := cb.remainingLocked(cb.now())
 	if !breaking {
 		return 0, false
 	}
-	fraction := minJitterFraction + cb.jitter()*(1-minJitterFraction)
+	fraction := MinJitterFraction + cb.jitter()*(1-MinJitterFraction)
 	return time.Duration(float64(exact) * fraction), true
 }
 
-func (cb *circuitBreaker) remainingLocked(now time.Time) (time.Duration, bool) {
+func (cb *CircuitBreaker) remainingLocked(now time.Time) (time.Duration, bool) {
 	if cb.breakingSince.IsZero() {
 		return 0, false
 	}

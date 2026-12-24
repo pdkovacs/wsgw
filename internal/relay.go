@@ -9,6 +9,7 @@ import (
 	"wsgw/internal/appclient"
 	"wsgw/internal/config"
 	"wsgw/internal/contract"
+	"wsgw/pkgs/congestion"
 	"wsgw/pkgs/monitoring"
 
 	"github.com/rs/zerolog"
@@ -102,7 +103,7 @@ func newRelayMetrics(countByFill func() map[string]int64) relayMetrics {
 type relays struct {
 	settings config.RelaySettings
 	app      *appclient.Client
-	budget   *retryBudget
+	budget   *congestion.RetryBudget
 	metrics  relayMetrics
 
 	activeMux sync.Mutex
@@ -113,7 +114,7 @@ func newRelays(settings config.RelaySettings, app *appclient.Client) *relays {
 	rs := &relays{
 		settings: settings,
 		app:      app,
-		budget:   newRetryBudget(settings.RelayRetryBudget, settings.RelayRetryBudgetWindow),
+		budget:   congestion.NewRetryBudget(settings.RelayRetryBudget, settings.RelayRetryBudgetWindow),
 		active:   make(map[*relay]struct{}),
 	}
 	rs.metrics = newRelayMetrics(rs.countByFill)
@@ -227,7 +228,7 @@ func (r *relay) sendToApp(ctx context.Context, url string, body *string) {
 
 	for retries := 0; ; retries++ {
 		r.metrics.attempts.Add(ctx, 1, outboundHop)
-		r.budget.recordAttempt()
+		r.budget.RecordAttempt()
 
 		start := time.Now()
 		status, err := r.app.Send(ctx, http.MethodPost, url, body, r.clientHeader, r.settings.RelayResponseTimeout)
@@ -261,7 +262,7 @@ func (r *relay) sendToApp(ctx context.Context, url string, body *string) {
 			logger.Warn().Int("retries", retries).Msg("dropped a relayed request: the app didn't answer in time, and the retries ran out")
 			return
 		}
-		if !r.budget.tryReserveRetry() {
+		if !r.budget.TryReserveRetry() {
 			r.metrics.budgetDrops.Add(ctx, 1, outboundHop)
 			logger.Warn().Int("retries", retries).Msg("dropped a relayed request: the app didn't answer in time, and the retry budget is spent")
 			return

@@ -55,6 +55,7 @@ Tests require a `.test-env` file for environment configuration (see taskfile.yam
 - **`internal/appclient/`** — The gateway's HTTP requests to the app
 - **`internal/contract/`** — What the gateway shares with the apps and the clients: endpoint paths, connection id
 - **`internal/config/`** — Environment-based config with `WSGW_` prefix (key vars: `SERVER_HOST`, `SERVER_PORT`, `APP_BASE_URL`, `REDIS_HOST`, `REDIS_PORT`)
+- **`pkgs/congestion/`** — Congestion control: circuit breaker, latency estimate, retry budget, `OverloadError`
 - **`pkgs/logging/`** — Structured logging via zerolog
 - **`pkgs/monitoring/`** — OpenTelemetry metrics and traces (OTLP export)
 

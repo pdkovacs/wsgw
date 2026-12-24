@@ -1,4 +1,4 @@
-package wsgw
+package congestion
 
 import (
 	"math"
@@ -6,12 +6,12 @@ import (
 	"time"
 )
 
-// retryBudget limits the share of the recent relay attempts, first sends and retries alike, that may be retries. One
-// budget is shared by all connections. A port of wsgw-jakarta's RetryBudget.
+// RetryBudget limits the share of the recent attempts, first sends and retries alike, that may be retries. One
+// budget can be shared by many senders. A port of wsgw-jakarta's RetryBudget.
 //
 // The windows are fixed, not sliding: attempts and retries restart from zero when a window ends. The first retry in
 // each window is always allowed.
-type retryBudget struct {
+type RetryBudget struct {
 	share      float64
 	windowSize time.Duration
 	now        func() time.Time
@@ -22,20 +22,21 @@ type retryBudget struct {
 	retries     int
 }
 
-func newRetryBudget(share float64, windowSize time.Duration) *retryBudget {
-	return &retryBudget{share: share, windowSize: windowSize, now: time.Now}
+// NewRetryBudget returns a budget that lets share of the attempts within each window of windowSize be retries.
+func NewRetryBudget(share float64, windowSize time.Duration) *RetryBudget {
+	return &RetryBudget{share: share, windowSize: windowSize, now: time.Now}
 }
 
-// recordAttempt counts an attempt. It is to be called before every send, retries included.
-func (b *retryBudget) recordAttempt() {
+// RecordAttempt counts an attempt. It is to be called before every send, retries included.
+func (b *RetryBudget) RecordAttempt() {
 	b.mux.Lock()
 	defer b.mux.Unlock()
 	b.restartExpiredWindow()
 	b.attempts++
 }
 
-// tryReserveRetry tells whether the budget allows one more retry, and counts it if so.
-func (b *retryBudget) tryReserveRetry() bool {
+// TryReserveRetry tells whether the budget allows one more retry, and counts it if so.
+func (b *RetryBudget) TryReserveRetry() bool {
 	b.mux.Lock()
 	defer b.mux.Unlock()
 	b.restartExpiredWindow()
@@ -47,7 +48,7 @@ func (b *retryBudget) tryReserveRetry() bool {
 	return true
 }
 
-func (b *retryBudget) restartExpiredWindow() {
+func (b *RetryBudget) restartExpiredWindow() {
 	now := b.now()
 	if b.windowStart.IsZero() || now.Sub(b.windowStart) > b.windowSize {
 		b.windowStart = now

@@ -1,4 +1,5 @@
-package loadmanagement
+// Package congestion has the congestion-control tools: to shed load, and to limit retries, when a peer is overloaded.
+package congestion
 
 import "time"
 

@@ -10,7 +10,7 @@ import (
 	"time"
 	"wsgw/internal/config"
 	"wsgw/internal/contract"
-	loadmanagement "wsgw/pkgs/loadmanegement"
+	"wsgw/pkgs/congestion"
 	"wsgw/pkgs/monitoring"
 
 	"github.com/coder/websocket"
@@ -31,7 +31,7 @@ type connection struct {
 	// sendLock is held by whoever writes to the client: a channel of one, so that waiting for it can time out.
 	sendLock chan struct{}
 	// sendLockTimeoutBreaker sheds the pushes to this connection when too many of them time out on sendLock.
-	sendLockTimeoutBreaker *circuitBreaker
+	sendLockTimeoutBreaker *congestion.CircuitBreaker
 
 	connClosed chan websocket.CloseError
 	readErr    chan error
@@ -47,7 +47,7 @@ type connection struct {
 	publishLimiter *rate.Limiter
 }
 
-func newConnection(connId contract.ConnectionID, breaker *circuitBreaker) *connection {
+func newConnection(connId contract.ConnectionID, breaker *congestion.CircuitBreaker) *connection {
 	return &connection{
 		id:                     connId,
 		state:                  newConnState(),
@@ -219,7 +219,7 @@ type wsIO interface {
 // connection's id, so that a push the app sends for it always finds it. It returns errGatewayStopping after closeAll.
 // Otherwise, the caller is to call handlerFinished when it is done with the connection.
 func (wsconns *wsConnections) register(connId contract.ConnectionID) (*connection, error) {
-	conn := newConnection(connId, newCircuitBreaker(
+	conn := newConnection(connId, congestion.NewCircuitBreaker(
 		wsconns.settings.SendLockTimeoutCountWindow,
 		wsconns.settings.SendLockTimeoutsPreemptThreshold,
 		wsconns.settings.SendLockTimeoutPreemptHoldDown,
@@ -387,9 +387,9 @@ func (wsconns *wsConnections) push(ctx context.Context, msg string, connId contr
 	}
 
 	// The breaker is consulted first: a shed push neither waits at the registration gate, nor for the send lock.
-	if retryAfter, shedding := conn.sendLockTimeoutBreaker.jitteredRemaining(); shedding {
+	if retryAfter, shedding := conn.sendLockTimeoutBreaker.JitteredRemaining(); shedding {
 		wsconns.countPush(ctx, "shed")
-		return loadmanagement.OverloadError{RetryAfter: retryAfter, Reason: "client overloaded"}
+		return congestion.OverloadError{RetryAfter: retryAfter, Reason: "client overloaded"}
 	}
 
 	if err := wsconns.awaitOpen(ctx, conn); err != nil {
@@ -406,7 +406,7 @@ func (wsconns *wsConnections) push(ctx context.Context, msg string, connId contr
 	}
 	if !acquired {
 		wsconns.metrics.sendLockTimeouts.Add(ctx, 1, pushOutboundHop)
-		conn.sendLockTimeoutBreaker.increment()
+		conn.sendLockTimeoutBreaker.Increment()
 		wsconns.countPush(ctx, "send_lock_timeout")
 		return errSendLockTimeout
 	}

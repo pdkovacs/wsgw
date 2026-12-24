@@ -11,7 +11,7 @@ import (
 	"wsgw/internal/appclient"
 	"wsgw/internal/config"
 	"wsgw/internal/contract"
-	loadmanagement "wsgw/pkgs/loadmanegement"
+	"wsgw/pkgs/congestion"
 
 	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
@@ -259,7 +259,7 @@ func pushHandler(ws *wsConnections, maxPushBytes int) gin.HandlerFunc {
 		span.AddEvent("pushing")
 
 		errPush := ws.push(requestContext, bodyAsString, contract.ConnectionID(connectionIdStr))
-		var oload loadmanagement.OverloadError
+		var oload congestion.OverloadError
 		if errors.As(errPush, &oload) {
 			logger.Info().Err(errPush).Msg("shedding the pushes to the connection")
 			g.Header("Retry-After", retryAfterSeconds(oload.RetryAfter))

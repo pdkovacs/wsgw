@@ -1,4 +1,4 @@
-package wsgw
+package congestion
 
 import (
 	"math"
@@ -15,14 +15,14 @@ const (
 	latencyBucketBase = time.Microsecond
 )
 
-// latencyEstimate keeps recent latencies, for a quantile to be read back: the samples of the last slotCount slots of
+// LatencyEstimate keeps recent latencies, for a quantile to be read back: the samples of the last slotCount slots of
 // slotLength, as a histogram per slot. A slot is cleared when its turn comes round again, so the window the quantile
 // covers slides, and it empties when the samples stop. That is how Micrometer's percentiles work, which wsgw-jakarta
 // reads its estimate from (by default: 2 minutes, in 3 slots).
 //
 // Kept apart from the exported histogram, whose buckets are too coarse to read a quantile back from, and whose values
 // can't be read back at all.
-type latencyEstimate struct {
+type LatencyEstimate struct {
 	slotLength time.Duration
 	now        func() time.Time
 
@@ -36,15 +36,17 @@ type latencySlot struct {
 	total  int64
 }
 
-func newLatencyEstimate(window time.Duration, slotCount int) *latencyEstimate {
-	return &latencyEstimate{
+// NewLatencyEstimate returns an empty estimate over window, divided into slotCount slots.
+func NewLatencyEstimate(window time.Duration, slotCount int) *LatencyEstimate {
+	return &LatencyEstimate{
 		slotLength: window / time.Duration(slotCount),
 		now:        time.Now,
 		slots:      make([]latencySlot, slotCount),
 	}
 }
 
-func (e *latencyEstimate) record(latency time.Duration) {
+// Record adds a latency to the current slot.
+func (e *LatencyEstimate) Record(latency time.Duration) {
 	e.mux.Lock()
 	defer e.mux.Unlock()
 	epoch := e.now().UnixNano() / int64(e.slotLength)
@@ -56,9 +58,9 @@ func (e *latencyEstimate) record(latency time.Duration) {
 	slot.total++
 }
 
-// quantile returns the q quantile of the recent latencies, or 0 if there are none. The value is the upper bound of the
+// Quantile returns the q quantile of the recent latencies, or 0 if there are none. The value is the upper bound of the
 // bucket the quantile is in.
-func (e *latencyEstimate) quantile(q float64) time.Duration {
+func (e *LatencyEstimate) Quantile(q float64) time.Duration {
 	e.mux.Lock()
 	defer e.mux.Unlock()
 	current := e.now().UnixNano() / int64(e.slotLength)
