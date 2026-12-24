@@ -10,7 +10,6 @@ Open, in order of priority.
    test, and the Java gateway with the Go one. Not run yet.
 4. Should the gateway answer a 401 with a `WWW-Authenticate` header of its own, as the Java one does? To be decided. A
    Basic challenge could be wrong for backends with other schemes.
-5. [Small findings](fixed/graceful-shutdown.md#also-open) made while working on the graceful shutdown.
 
 Fixed:
 

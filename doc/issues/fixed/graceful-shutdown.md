@@ -1,8 +1,7 @@
 # Shut the gateway down gracefully
 
 **Done on 2026-12-23**, as proposed, with the decisions under [Decided](#decided). The behaviour is described in the
-[README](../../../README.md#stopping-the-gateway), and specified in `internal/shutdown_integration_test.go`. The findings
-under [Also open](#also-open) are still open.
+[README](../../../README.md#stopping-the-gateway), and specified in `internal/shutdown_integration_test.go`.
 
 ## What happened before
 
@@ -80,11 +79,3 @@ how to start and stop a real server.
 - A push in progress is answered.
 - An app that never answers: the shutdown ends at the time limit.
 - A connect in progress when the shutdown starts doesn't leave a connection behind.
-
-## Also open
-
-Found along the way, and independent of the shutdown:
-
-- **`internal/app_errors` is used only by the e2e app**, so it belongs in `test/e2e/app/internal/`.
-- **`wsIOAdapter.CloseRead`** (`internal/http_handlers.go`) isn't used.
-- **`CLAUDE.md` describes `internal/cluster.go`**, which doesn't exist.

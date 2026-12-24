@@ -23,10 +23,6 @@ type wsIOAdapter struct {
 	wsConn *websocket.Conn
 }
 
-func (wsIo *wsIOAdapter) CloseRead(ctx context.Context) context.Context {
-	return wsIo.wsConn.CloseRead(ctx)
-}
-
 func (wsIo *wsIOAdapter) Close() error {
 	return wsIo.wsConn.Close(websocket.StatusPolicyViolation, "connection too slow to keep up with messages")
 }

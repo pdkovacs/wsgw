@@ -18,7 +18,6 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
-	"golang.org/x/time/rate"
 )
 
 type connection struct {
@@ -41,10 +40,6 @@ type connection struct {
 	closeOnce      sync.Once
 	// closeReason is set before closeRequested is closed; read it only after that.
 	closeReason error
-	// publishLimiter controls the rate limit applied to the publish endpoint.
-	//
-	// Defaults to one publish every 100ms with a burst of 8.
-	publishLimiter *rate.Limiter
 }
 
 func newConnection(connId contract.ConnectionID, breaker *congestion.CircuitBreaker) *connection {
@@ -56,7 +51,6 @@ func newConnection(connId contract.ConnectionID, breaker *congestion.CircuitBrea
 		connClosed:             make(chan websocket.CloseError, 1),
 		readErr:                make(chan error, 1),
 		closeRequested:         make(chan struct{}),
-		publishLimiter:         rate.NewLimiter(rate.Every(time.Millisecond*100), 8),
 	}
 }
 

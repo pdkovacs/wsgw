@@ -42,7 +42,7 @@ Tests require a `.test-env` file for environment configuration (see taskfile.yam
 ### Connection Lifecycle
 
 1. Client calls `GET /connect` → gateway relays to backend `GET /ws/connect` for authentication
-2. On success, connection is registered locally (in-memory) and optionally in Redis (cluster mode)
+2. On success, connection is registered locally (in-memory)
 3. HTTP is upgraded to WebSocket
 4. **Client → Backend**: Messages forwarded via `POST /ws/message`
 5. **Backend → Client**: Backend POSTs to `/message/<connectionId>`; gateway delivers via WebSocket
@@ -50,11 +50,11 @@ Tests require a `.test-env` file for environment configuration (see taskfile.yam
 
 ### Key Internal Packages
 
-- **`internal/ws.go`** — `wsConnections` registry and `connection` struct; each connection has `fromClient`/`fromApp` channels, a rate limiter (1 msg/100ms, burst 8), and a 1024-message buffer
-- **`internal/cluster.go`** — Optional Redis-backed cluster support; when `WSGW_REDIS_HOST` is set, connection ownership is stored in Redis and messages are relayed via HTTP between instances
+- **`internal/ws.go`** — `wsConnections` registry and `connection` struct. A push is written to the client during the app's request, one at a time per connection (`sendLock`); a circuit breaker per connection sheds pushes when too many time out waiting for the lock
+- **`internal/relay.go`** — Client → app: each connection's `relay` sends the client's frames to the app in order, from a bounded buffer (`WSGW_APPWARD_DISPATCHER_QUEUE_SIZE`, 1024 by default), and then the disconnect notification. Best-effort: only timeouts are retried, within a retry budget that all connections share
 - **`internal/appclient/`** — The gateway's HTTP requests to the app
 - **`internal/contract/`** — What the gateway shares with the apps and the clients: endpoint paths, connection id
-- **`internal/config/`** — Environment-based config with `WSGW_` prefix (key vars: `SERVER_HOST`, `SERVER_PORT`, `APP_BASE_URL`, `REDIS_HOST`, `REDIS_PORT`)
+- **`internal/config/`** — Environment-based config with `WSGW_` prefix (key vars: `SERVER_HOST`, `SERVER_PORT`, `APP_BASE_URL`)
 - **`pkgs/congestion/`** — Congestion control: circuit breaker, latency estimate, retry budget, `OverloadError`
 - **`pkgs/logging/`** — Structured logging via zerolog
 - **`pkgs/monitoring/`** — OpenTelemetry metrics and traces (OTLP export)
