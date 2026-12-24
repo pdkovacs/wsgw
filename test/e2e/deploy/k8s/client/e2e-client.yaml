@@ -35,6 +35,13 @@ spec:
               value: http://wsgw-e2e-app:8080
             - name: E2ECLIENT_DEV_LOG_FILE
               value: "{{.DEV_LOG_FILE}}"
+            # Set by TRACES in the task that deploys this: off by default. Without the config map, traces are on
+            - name: OTEL_TRACES_SAMPLER
+              valueFrom:
+                configMapKeyRef:
+                  name: wsgw-traces
+                  key: OTEL_TRACES_SAMPLER
+                  optional: true
             - name: E2ECLIENT_OTLP_ENDPOINT
               value: http://alloy.monitoring.svc.cluster.local:4318
             - name: E2ECLIENT_OTLP_SERVICE_NAMESPACE

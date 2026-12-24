@@ -50,6 +50,16 @@ task e2e:k8s-impl:app NAMESPACE=wsgw-e2e E2EAPP_SCALE=1
   ```
 * `kubectl -n wsgw-e2e scale deployment/wsgw-e2e-app --replicas=N` changes the number until the next `task e2e:k8s-impl:app`. Envoy finds the new instances within seconds.
 
+## Traces
+
+The three deploy tasks (`k8s-impl:single`, `e2e:k8s-impl:app`, `e2e:k8s-impl:client`) switch traces off. wsgw, the test app and the test client would otherwise record spans for every push, which takes about a quarter of the throughput. Switch them on with `TRACES=on`, in all three tasks, or the traces will have gaps:
+
+```
+task k8s-all NAMESPACE=wsgw-e2e TRACES=on
+```
+
+Metrics don't depend on this setting.
+
 ## Connection pool to wsgw
 
 The test app sends its pushes to wsgw over HTTP/1.1, and keeps up to `E2EAPP_MAX_IDLE_WSGW_CONNS` idle connections for reuse (1024 by default). It runs 4 pushes at a time for each message, and all messages at once, so it needs about 4 × users / app replicas connections. 1024 is enough for 256 users with one replica.

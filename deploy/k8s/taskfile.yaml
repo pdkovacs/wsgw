@@ -5,10 +5,22 @@ env:
 
 vars:
   NAMESPACE: '{{.NAMESPACE | default "default" }}'
+  # on | off. Off by default: recording a span or more for every push makes a load test about a quarter slower
+  TRACES: '{{.TRACES | default "off"}}'
 
 tasks:
+  traces:
+    desc: Switch the traces of the pods started after this on or off (TRACES=on|off)
+    preconditions:
+      - sh: '[ "{{.TRACES}}" = on ] || [ "{{.TRACES}}" = off ]'
+        msg: "TRACES has to be on or off"
+    cmds:
+      - kubectl -n {{.NAMESPACE}} create configmap wsgw-traces
+          --from-literal=OTEL_TRACES_SAMPLER={{if eq .TRACES "on"}}parentbased_always_on{{else}}always_off{{end}}
+          --dry-run=client -o yaml | kubectl -n {{.NAMESPACE}} apply -f -
   single:
     cmds:
+      - task: traces
       - kubectl -n {{.NAMESPACE}} apply -f wsgw-deployment.yaml
       - kubectl -n {{.NAMESPACE}} apply -f wsgw-service.yaml
       - kubectl -n {{.NAMESPACE}} rollout restart deployment wsgw
