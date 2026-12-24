@@ -2,7 +2,6 @@ package logging
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"runtime/debug"
 	"sync"
@@ -52,8 +51,6 @@ func Get() zerolog.Logger {
 		zerolog.ErrorStackMarshaler = pkgerrors.MarshalStack
 		zerolog.TimeFieldFormat = time.RFC3339Nano
 
-		var output io.Writer = os.Stdout
-
 		isDevelopmentEnv := func() bool {
 			return os.Getenv("APP_ENV") == "development"
 		}
@@ -74,7 +71,7 @@ func Get() zerolog.Logger {
 
 		fmt.Fprintf(os.Stderr, "default log-level: %v\n", logLevel)
 
-		logContext := zerolog.New(output).
+		logContext := zerolog.New(stdout).
 			Level(zerolog.Level(logLevel)).
 			With().
 			Timestamp().

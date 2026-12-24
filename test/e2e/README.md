@@ -60,6 +60,16 @@ task k8s-all NAMESPACE=wsgw-e2e TRACES=on
 
 Metrics don't depend on this setting.
 
+## Logs
+
+wsgw and the test app write their logs from a background goroutine. `LOG_IN_BACKGROUND=off` makes them write each line directly, in the tasks `k8s-impl:single` and `e2e:k8s-impl:app`:
+
+```
+task k8s-all NAMESPACE=wsgw-e2e LOG_IN_BACKGROUND=off
+```
+
+The test client always writes directly.
+
 ## Connection pool to wsgw
 
 The test app sends its pushes to wsgw over HTTP/1.1, and keeps up to `E2EAPP_MAX_IDLE_WSGW_CONNS` idle connections for reuse (1024 by default). It runs 4 pushes at a time for each message, and all messages at once, so it needs about 4 × users / app replicas connections. 1024 is enough for 256 users with one replica.

@@ -9,6 +9,8 @@ vars:
   E2EAPP_SCALE: '{{.E2EAPP_SCALE | default "3"}}'
   # on | off. Off by default: recording a span or more for every push makes a load test about a quarter slower
   TRACES: '{{.TRACES | default "off"}}'
+  # on | off. Off: wsgw and the test app write each log line directly, which makes a load test slower
+  LOG_IN_BACKGROUND: '{{.LOG_IN_BACKGROUND | default "on"}}'
 
 tasks:
   traces:
@@ -19,6 +21,15 @@ tasks:
     cmds:
       - kubectl -n {{.NAMESPACE}} create configmap wsgw-traces
           --from-literal=OTEL_TRACES_SAMPLER={{if eq .TRACES "on"}}parentbased_always_on{{else}}always_off{{end}}
+          --dry-run=client -o yaml | kubectl -n {{.NAMESPACE}} apply -f -
+  log-mode:
+    desc: Make the pods started after this write their logs in the background or directly (LOG_IN_BACKGROUND=on|off)
+    preconditions:
+      - sh: '[ "{{.LOG_IN_BACKGROUND}}" = on ] || [ "{{.LOG_IN_BACKGROUND}}" = off ]'
+        msg: "LOG_IN_BACKGROUND has to be on or off"
+    cmds:
+      - kubectl -n {{.NAMESPACE}} create configmap wsgw-logging
+          --from-literal=LOG_IN_BACKGROUND={{.LOG_IN_BACKGROUND}}
           --dry-run=client -o yaml | kubectl -n {{.NAMESPACE}} apply -f -
   dynamodb:
     cmds:
@@ -89,6 +100,7 @@ tasks:
     cmds:
       - task: userdb
       - task: traces
+      - task: log-mode
       - kubectl -n {{.NAMESPACE}} apply -f ../../../../deploy/k8s/valkey-deployment.yaml
       - kubectl -n {{.NAMESPACE}} apply -f ../../../../deploy/k8s/valkey-service.yaml
       - kubectl -n {{.NAMESPACE}} wait --for=condition=available --timeout=120s deployment/valkey

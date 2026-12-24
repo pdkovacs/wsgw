@@ -29,6 +29,13 @@ spec:
           env:
             - name: LOG_LEVEL
               value: debug
+            # Set by LOG_IN_BACKGROUND in the task that deploys this: on by default, and without the config map
+            - name: LOG_IN_BACKGROUND
+              valueFrom:
+                configMapKeyRef:
+                  name: wsgw-logging
+                  key: LOG_IN_BACKGROUND
+                  optional: true
             - name: E2EAPP_CONNECTION_TRACKING
               valueFrom:
                 configMapKeyRef:

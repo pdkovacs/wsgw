@@ -20,6 +20,9 @@ const (
 )
 
 func main() {
+	// First, so that it stops last: the lines logged during the shutdown are written, too.
+	defer logging.WriteInBackground()()
+
 	ctx, cancelRequests := signal.NotifyContext(
 		context.Background(),
 		os.Interrupt,

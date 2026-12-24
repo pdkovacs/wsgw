@@ -18,6 +18,9 @@ import (
 const otelShutdownTimeout = 5 * time.Second
 
 func main() {
+	// First, so that it stops last: the lines logged during the shutdown are written, too.
+	defer logging.WriteInBackground()()
+
 	// Only tells when to stop: the requests in progress don't depend on it.
 	signalCtx, unsubscribe := signal.NotifyContext(
 		context.Background(),

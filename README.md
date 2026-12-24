@@ -206,7 +206,9 @@ These count the disconnect notifications, too.
 
 wsgw is instrumented with OpenTelemetry traces and metrics, exported via OTLP/HTTP (set `WSGW_OTLP_ENDPOINT`). Notable metrics include active connections, deliveries, read/write errors, per-connection backpressure, and the connection pool to the backend (see [Tuning](#tuning)). Traces cover the connect, push, and disconnect paths.
 
-Logs are structured JSON via zerolog. A LogQL example for the [`test/e2e/`](test/e2e/) harness:
+Logs are structured JSON via zerolog, on stdout. One goroutine writes them in the background, so that requests don't wait for each other at stdout. At a normal shutdown, wsgw writes out all lines; a crash can lose the last ones (up to 8192). If stdout isn't read fast enough and that many lines are waiting, logging waits, too, and no line is dropped. With `LOG_IN_BACKGROUND=off` (the default is `on`), each line is written directly instead: a crash loses none, but under load at debug level, wsgw is noticeably slower.
+
+A LogQL example for the [`test/e2e/`](test/e2e/) harness:
 
 ```
 {filename="/mnt/workspace/logs/e2e-app"} | json | line_format `{{.time}} [{{.method}}] {{.message}} {{.req_url}}`
