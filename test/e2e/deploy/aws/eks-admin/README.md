@@ -3,9 +3,11 @@
 Run once, by an administrator. It creates:
 
 - **the permission set `WsgwEksTest`**, for one Identity Center user. It can create the test cluster, its network and its
-  images, start small EC2 instances, and read prices and quotas. It can't write IAM.
+  images, start small EC2 instances, and read prices, quotas and the results of the rounds. It can't write IAM.
 - **the roles** `wsgw-e2e-eks-cluster` and `wsgw-e2e-eks-node`, which the restricted profile assigns to the cluster and its
   nodes
+- **the role** `wsgw-e2e-eks-rounds`, for the Job that runs the rounds in the cluster. It can only write the results to S3 and
+  stop the cluster's nodes. No other pod can use it.
 - **a budget alert** at 25%, 50% and 100% of 200 USD a month, for the whole account
 
 None of this costs anything while no cluster is running.
@@ -33,7 +35,14 @@ account that Identity Center was delegated to.
    done
    ```
 
-3. Review and apply:
+3. Check that the bucket with the Terraform states blocks public access, because the results go there, too. All four values
+   should be `true`:
+
+   ```
+   aws s3api get-public-access-block --bucket bitkit.click-tf-state
+   ```
+
+4. Review and apply:
 
    ```
    terraform init
@@ -41,7 +50,7 @@ account that Identity Center was delegated to.
    terraform apply admin.tfplan
    ```
 
-4. Add the profile to `~/.aws/config`, with the `sso_session` your admin profile has:
+5. Add the profile to `~/.aws/config`, with the `sso_session` your admin profile has:
 
    ```
    [profile wsgw-eks-test]
@@ -51,7 +60,7 @@ account that Identity Center was delegated to.
    region = eu-west-1
    ```
 
-5. Check it. The first command has to work, and the second has to be denied:
+6. Check it. The first command has to work, and the second has to be denied:
 
    ```
    aws --profile wsgw-eks-test eks list-clusters

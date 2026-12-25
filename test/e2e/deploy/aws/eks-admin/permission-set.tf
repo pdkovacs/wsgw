@@ -90,9 +90,13 @@ data "aws_iam_policy_document" "tester" {
 
   # --- IAM: no writes
   statement {
-    sid       = "ReadRoles"
-    actions   = ["iam:GetRole", "iam:ListAttachedRolePolicies", "iam:ListRolePolicies"]
-    resources = [aws_iam_role.cluster.arn, aws_iam_role.node.arn, "arn:aws:iam::${local.account}:role/aws-service-role/*"]
+    sid     = "ReadRoles"
+    actions = ["iam:GetRole", "iam:ListAttachedRolePolicies"]
+    resources = [
+      aws_iam_role.cluster.arn,
+      aws_iam_role.node.arn,
+      "arn:aws:iam::${local.account}:role/aws-service-role/*",
+    ]
   }
   statement {
     sid       = "PassRoles"
@@ -102,6 +106,16 @@ data "aws_iam_policy_document" "tester" {
       test     = "StringEquals"
       variable = "iam:PassedToService"
       values   = ["eks.amazonaws.com", "ec2.amazonaws.com"]
+    }
+  }
+  statement {
+    sid       = "PassRoleToPods"
+    actions   = ["iam:PassRole"]
+    resources = [aws_iam_role.rounds.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["pods.eks.amazonaws.com"]
     }
   }
 
@@ -114,6 +128,7 @@ data "aws_iam_policy_document" "tester" {
       "${local.eks}:nodegroup/${local.cluster_name}/*",
       "${local.eks}:addon/${local.cluster_name}/*",
       "${local.eks}:access-entry/${local.cluster_name}/*",
+      "${local.eks}:podidentityassociation/${local.cluster_name}/*",
     ]
   }
   # Sets the time at which the nodes are scaled to zero, in case eks-down is forgotten
@@ -267,7 +282,7 @@ data "aws_iam_policy_document" "tester" {
     resources = ["arn:aws:ecr:${local.region}:${local.account}:repository/${local.cluster_name}/*"]
   }
 
-  # --- S3: the state of the cluster's Terraform
+  # --- S3: the state of the cluster's Terraform, and the results of the rounds
   statement {
     sid       = "ListState"
     actions   = ["s3:ListBucket"]
@@ -275,12 +290,17 @@ data "aws_iam_policy_document" "tester" {
     condition {
       test     = "StringLike"
       variable = "s3:prefix"
-      values   = ["${local.state_prefix}*", "env:/*"] # Terraform looks for its workspaces under env:/
+      values   = ["${local.state_prefix}*", "${local.results_prefix}*", "env:/*"] # Terraform looks for its workspaces under env:/
     }
   }
   statement {
     sid       = "State"
     actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
     resources = ["arn:aws:s3:::${local.state_bucket}/${local.state_prefix}*"]
+  }
+  statement {
+    sid       = "ReadResults"
+    actions   = ["s3:GetObject"]
+    resources = ["arn:aws:s3:::${local.state_bucket}/${local.results_prefix}*"]
   }
 }

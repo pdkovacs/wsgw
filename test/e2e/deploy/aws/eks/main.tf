@@ -47,6 +47,7 @@ locals {
 
   cluster_role_arn = "arn:aws:iam::${local.account}:role/wsgw-e2e-eks-cluster"
   node_role_arn    = "arn:aws:iam::${local.account}:role/wsgw-e2e-eks-node"
+  rounds_role_arn  = "arn:aws:iam::${local.account}:role/wsgw-e2e-eks-rounds"
 
   # One node group per node, so that each node's zone is certain. Go and Java have to run in the same places, or a
   # difference between the places would look like one between the versions.

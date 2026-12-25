@@ -26,7 +26,10 @@ provider "aws" {
 }
 
 resource "aws_ecr_repository" "this" {
-  for_each = toset([for pair in setproduct(["go", "java"], ["wsgw", "app", "driver"]) : join("/", pair)])
+  for_each = toset(concat(
+    [for pair in setproduct(["go", "java"], ["wsgw", "app", "driver"]) : join("/", pair)],
+    ["rounds"], # the scripts that measure
+  ))
 
   # The restricted profile only has access to wsgw-e2e/*
   name = "wsgw-e2e/${each.key}"

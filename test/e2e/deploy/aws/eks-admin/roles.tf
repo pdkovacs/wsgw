@@ -1,5 +1,5 @@
-# The roles that the cluster and its nodes run with. They are created here, so that the restricted profile needs no
-# permission to write IAM: it can only assign these two to the cluster and its nodes.
+# The roles that the cluster, its nodes and the Job with the rounds run with. They are created here, so that the restricted
+# profile needs no permission to write IAM: it can only assign these three to the cluster, its nodes and its pods.
 
 resource "aws_iam_role" "cluster" {
   name = "wsgw-e2e-eks-cluster"
@@ -40,10 +40,69 @@ resource "aws_iam_role_policy_attachment" "node" {
   policy_arn = "arn:aws:iam::aws:policy/${each.key}"
 }
 
+# The Job that runs the rounds in the cluster. Only pods with its service account get this role, through EKS Pod Identity.
+resource "aws_iam_role" "rounds" {
+  name = "wsgw-e2e-eks-rounds"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = ["sts:AssumeRole", "sts:TagSession"]
+      Principal = { Service = "pods.eks.amazonaws.com" }
+      Condition = {
+        StringEquals = {
+          "aws:RequestTag/eks-cluster-name"           = local.cluster_name
+          "aws:RequestTag/kubernetes-namespace"       = "wsgw-rounds"
+          "aws:RequestTag/kubernetes-service-account" = "rounds"
+        }
+      }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "rounds" {
+  name   = "rounds"
+  role   = aws_iam_role.rounds.name
+  policy = data.aws_iam_policy_document.rounds.json
+}
+
+data "aws_iam_policy_document" "rounds" {
+  # No reading and no deleting: the bucket also has Terraform states
+  statement {
+    sid       = "SaveResults"
+    actions   = ["s3:PutObject", "s3:AbortMultipartUpload"]
+    resources = ["arn:aws:s3:::${local.state_bucket}/${local.results_prefix}*"]
+  }
+  # To upload only what has changed
+  statement {
+    sid       = "ListResults"
+    actions   = ["s3:ListBucket"]
+    resources = ["arn:aws:s3:::${local.state_bucket}"]
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["${local.results_prefix}*"]
+    }
+  }
+  # To stop the nodes when the rounds are over
+  statement {
+    sid     = "StopNodes"
+    actions = ["eks:ListNodegroups", "eks:UpdateNodegroupConfig"]
+    resources = [
+      "arn:aws:eks:${local.region}:${local.account}:cluster/${local.cluster_name}",
+      "arn:aws:eks:${local.region}:${local.account}:nodegroup/${local.cluster_name}/*",
+    ]
+  }
+}
+
 output "cluster_role_arn" {
   value = aws_iam_role.cluster.arn
 }
 
 output "node_role_arn" {
   value = aws_iam_role.node.arn
+}
+
+output "rounds_role_arn" {
+  value = aws_iam_role.rounds.arn
 }

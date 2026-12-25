@@ -44,4 +44,6 @@ locals {
   tags         = { Project = "wsgw-e2e-eks" }
   state_bucket = "bitkit.click-tf-state"
   state_prefix = "wsgw/e2etest/eks/"
+  # In the same bucket: what the rounds have recorded
+  results_prefix = "wsgw/e2etest/results/"
 }

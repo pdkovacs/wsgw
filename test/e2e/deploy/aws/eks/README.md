@@ -8,7 +8,7 @@ task e2e:eks-up       # shows the plan and asks. Takes 15-20 minutes
 task e2e:eks-down     # deletes it all, and checks that nothing is left
 ```
 
-**It costs money until `eks-down`.** In case that's forgotten, the nodes stop 8 hours after the last `eks-up`
+**It costs money until `eks-down`.** In case that's forgotten, the nodes stop 8 hours after the last `eks-up`, or when the rounds are over
 (`STOP_AFTER_HOURS=4 task e2e:eks-up` for another time). The cluster itself doesn't stop: it costs much less than the nodes,
 but it does cost. `task e2e:eks-extend` restarts the 8 hours, and starts the nodes if they have stopped.
 
@@ -43,6 +43,9 @@ task e2e:eks-monitoring    # Prometheus and Alloy
 task e2e:eks-deploy        # in both repos: deploys the version, switched off
 task e2e:eks-on            # in the repo of the version to run: switches the other one off
 ```
+
+Then `task e2e:eks-rounds -- <label>` in `wsgw-jakarta` runs the load tests, without needing this machine: see
+`scripts/e2e-rounds/README.md` there. They switch the versions on and off themselves, so `eks-on` is only for trying one out.
 
 - **Images** are tagged with the commit, so `eks-push` refuses uncommitted changes, except in `.md` files. `eks-deploy` takes
   the images of the current commit, or of `IMAGE_TAG`.

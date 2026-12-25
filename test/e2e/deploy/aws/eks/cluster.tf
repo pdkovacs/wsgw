@@ -37,3 +37,18 @@ resource "aws_eks_addon" "coredns" {
   addon_name   = "coredns"
   depends_on   = [aws_eks_node_group.this]
 }
+
+# Gives pods the AWS role that is associated with their service account
+resource "aws_eks_addon" "pod_identity" {
+  cluster_name = aws_eks_cluster.this.name
+  addon_name   = "eks-pod-identity-agent"
+  depends_on   = [aws_eks_node_group.this]
+}
+
+# The Job that runs the rounds, see scripts/e2e-rounds in wsgw-jakarta: it saves the results in S3 and stops the nodes
+resource "aws_eks_pod_identity_association" "rounds" {
+  cluster_name    = aws_eks_cluster.this.name
+  namespace       = "wsgw-rounds"
+  service_account = "rounds"
+  role_arn        = local.rounds_role_arn
+}
