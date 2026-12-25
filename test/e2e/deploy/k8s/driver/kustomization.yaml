@@ -1,0 +1,5 @@
+# For the overlay in ../../aws/k8s/go. The tasks for minikube apply the file itself.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - e2e-driver.yaml

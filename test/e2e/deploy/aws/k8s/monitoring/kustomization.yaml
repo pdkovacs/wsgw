@@ -1,0 +1,13 @@
+# Prometheus, and Alloy to pass it the metrics that the pods send. No logs and no traces: they would add load, and the rounds
+# don't need them. The names and the metrics are the same as with grafana-k8s-stack, which minikube has.
+# Everything runs on the monitoring node, the only one without a taint.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: monitoring
+resources:
+  - monitoring.yaml
+configMapGenerator:
+  - name: alloy-config
+    files: [config.alloy]
+  - name: prometheus-server-conf
+    files: [prometheus.yml]

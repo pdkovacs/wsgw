@@ -1,0 +1,27 @@
+# The Go version on EKS. ../deploy.sh fills in ECR_REGISTRY and GIT_COMMIT.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: wsgw-e2e
+
+resources:
+  - ../../../../../../deploy/k8s
+  - ../../../k8s/app
+  - ../../../k8s/driver
+components:
+  - ../common
+
+images:
+  - { name: wsgw, newName: ECR_REGISTRY/wsgw-e2e/go/wsgw, newTag: GIT_COMMIT }
+  - { name: bitkit/wsgw-e2e-app-go, newName: ECR_REGISTRY/wsgw-e2e/go/app, newTag: GIT_COMMIT }
+  - { name: bitkit/wsgw-e2e-driver, newName: ECR_REGISTRY/wsgw-e2e/go/driver, newTag: GIT_COMMIT }
+
+# On minikube, the tasks create these from their parameters
+configMapGenerator:
+  - name: wsgw-traces
+    literals: [OTEL_TRACES_SAMPLER=always_off]
+  - name: wsgw-logging
+    literals: [LOG_IN_BACKGROUND=on]
+  - name: wsgw-e2e-app-config
+    literals:
+      - CONNECTION_TRACKING=valkey
+      - CONNECTION_TRACKING_URL=redis://valkey:6379

@@ -4,6 +4,8 @@ env:
   IMAGE_REPO: wsgw
 
 vars:
+  # The cluster to deploy to, whatever the current context is. The images are built into minikube's Docker
+  KUBE_CONTEXT: '{{.KUBE_CONTEXT | default "minikube"}}'
   NAMESPACE: '{{.NAMESPACE | default "default" }}'
   # on | off. Off by default: recording a span or more for every push makes a load test about a quarter slower
   TRACES: '{{.TRACES | default "off"}}'
@@ -17,34 +19,34 @@ tasks:
       - sh: '[ "{{.TRACES}}" = on ] || [ "{{.TRACES}}" = off ]'
         msg: "TRACES has to be on or off"
     cmds:
-      - kubectl -n {{.NAMESPACE}} create configmap wsgw-traces
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} create configmap wsgw-traces
           --from-literal=OTEL_TRACES_SAMPLER={{if eq .TRACES "on"}}parentbased_always_on{{else}}always_off{{end}}
-          --dry-run=client -o yaml | kubectl -n {{.NAMESPACE}} apply -f -
+          --dry-run=client -o yaml | kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f -
   log-mode:
     desc: Make the pods started after this write their logs in the background or directly (LOG_IN_BACKGROUND=on|off)
     preconditions:
       - sh: '[ "{{.LOG_IN_BACKGROUND}}" = on ] || [ "{{.LOG_IN_BACKGROUND}}" = off ]'
         msg: "LOG_IN_BACKGROUND has to be on or off"
     cmds:
-      - kubectl -n {{.NAMESPACE}} create configmap wsgw-logging
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} create configmap wsgw-logging
           --from-literal=LOG_IN_BACKGROUND={{.LOG_IN_BACKGROUND}}
-          --dry-run=client -o yaml | kubectl -n {{.NAMESPACE}} apply -f -
+          --dry-run=client -o yaml | kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f -
   single:
     cmds:
       - task: traces
       - task: log-mode
-      - kubectl -n {{.NAMESPACE}} apply -f wsgw-deployment.yaml
-      - kubectl -n {{.NAMESPACE}} apply -f wsgw-service.yaml
-      - kubectl -n {{.NAMESPACE}} rollout restart deployment wsgw
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f wsgw-deployment.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f wsgw-service.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} rollout restart deployment wsgw
   clustered:
     cmds:
       - task: single
-      - kubectl -n {{.NAMESPACE}} apply -f valkey-deployment.yaml
-      - kubectl -n {{.NAMESPACE}} apply -f valkey-service.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f valkey-deployment.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f valkey-service.yaml
   postgres:
     cmds:
-      - kubectl -n {{.NAMESPACE}} apply -f postgres-deployment.yaml
-      - kubectl -n {{.NAMESPACE}} apply -f postgres-service.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f postgres-deployment.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f postgres-service.yaml
   clustered-postgres:
     cmds:
       - task: single

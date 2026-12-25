@@ -1,0 +1,98 @@
+# What both versions, Go and Java, change on EKS. Shared, so that both run in the same places with the same resources: this
+# repo's ../go uses it, and so does e2e/deploy/eks in wsgw-jakarta.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+patches:
+  # No LoadBalancer: on EKS, that could get a public address, and the test users' passwords are in the repo
+  - target: { kind: Service }
+    patch: |
+      - { op: add, path: /spec/type, value: ClusterIP }
+  - target: { kind: Deployment }
+    patch: |
+      - { op: add, path: /spec/template/spec/containers/0/imagePullPolicy, value: IfNotPresent }
+      # The nodes have no room for the old pod and the new one at the same time
+      - { op: add, path: /spec/strategy, value: { type: Recreate } }
+
+  # Everything but Valkey is deployed switched off, because the versions take turns on the same nodes: see `deploy.sh on`
+  - target: { kind: Deployment, name: wsgw|wsgw-e2e-app|wsgw-e2e-app-proxy|wsgw-e2e-driver }
+    patch: |
+      - { op: add, path: /spec/replicas, value: 0 }
+
+  # The CPU requests leave room for one version only. There are no CPU limits, so each pod can use its whole node.
+  - target: { kind: Deployment, name: wsgw }
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: wsgw }
+      spec:
+        template:
+          spec:
+            nodeSelector: { wsgw-e2e/role: gateway }
+            tolerations: [{ key: wsgw-e2e/role, value: gateway, effect: NoSchedule }]
+            containers:
+              - name: wsgw
+                resources: { requests: { cpu: 1500m } }
+  - target: { kind: Deployment, name: wsgw-e2e-driver }
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: wsgw-e2e-driver }
+      spec:
+        template:
+          spec:
+            nodeSelector: { wsgw-e2e/role: driver }
+            tolerations: [{ key: wsgw-e2e/role, value: driver, effect: NoSchedule }]
+            containers:
+              - name: wsgw-e2e-driver
+                resources:
+                  requests: { cpu: "4" }
+                  # The same for both, and more than either should need: the driver must not be what limits a run
+                  limits: { memory: 8Gi }
+  - target: { kind: Deployment, name: wsgw-e2e-app }
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: wsgw-e2e-app }
+      spec:
+        template:
+          spec:
+            nodeSelector: { wsgw-e2e/role: app }
+            tolerations: [{ key: wsgw-e2e/role, value: app, effect: NoSchedule }]
+            topologySpreadConstraints: # one per zone
+              - topologyKey: topology.kubernetes.io/zone
+                maxSkew: 1
+                whenUnsatisfiable: DoNotSchedule
+                labelSelector: { matchLabels: { app: wsgw-e2e-app } }
+            containers:
+              - name: wsgw-e2e-app
+                resources: { requests: { cpu: "2" } }
+  # Stands in for a cloud load balancer, which has a node in each zone, too
+  - target: { kind: Deployment, name: wsgw-e2e-app-proxy }
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: wsgw-e2e-app-proxy }
+      spec:
+        template:
+          spec:
+            nodeSelector: { wsgw-e2e/role: app }
+            tolerations: [{ key: wsgw-e2e/role, value: app, effect: NoSchedule }]
+            topologySpreadConstraints:
+              - topologyKey: topology.kubernetes.io/zone
+                maxSkew: 1
+                whenUnsatisfiable: DoNotSchedule
+                labelSelector: { matchLabels: { app: wsgw-e2e-app-proxy } }
+            containers:
+              - name: envoy
+                resources: { requests: { cpu: 500m } }
+  - target: { kind: Deployment, name: valkey }
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: valkey }
+      spec:
+        template:
+          spec:
+            nodeSelector: { wsgw-e2e/role: app, topology.kubernetes.io/zone: eu-west-1a }
+            tolerations: [{ key: wsgw-e2e/role, value: app, effect: NoSchedule }]

@@ -30,6 +30,30 @@ That's 24 vCPUs, which the account's quota for running on-demand standard instan
 - The nodes have public addresses, but accept nothing from outside. The cluster's API accepts only the IP address that
   `eks-up` ran from. If yours changes, run it again.
 
+## Images and deploying
+
+The order that costs the least, because the images are there before the cluster is. "Both repos" are this one and
+`wsgw-jakarta` next to it:
+
+```
+task e2e:eks-repos-up      # once: the image repositories
+task e2e:eks-push          # in both repos, after committing
+task e2e:eks-up
+task e2e:eks-monitoring    # Prometheus and Alloy
+task e2e:eks-deploy        # in both repos: deploys the version, switched off
+task e2e:eks-on            # in the repo of the version to run: switches the other one off
+```
+
+- **Images** are tagged with the commit, so `eks-push` refuses uncommitted changes, except in `.md` files. `eks-deploy` takes
+  the images of the current commit, or of `IMAGE_TAG`.
+- **`eks-down` leaves the images.** They cost a few cents a month. `task e2e:eks-repos-down` deletes them.
+- **The versions take turns.** They run on the same nodes, which have room for one of them. `eks-deploy` switches its version
+  off, so run `eks-on` after it.
+- **What differs from minikube** is in `../k8s/common` for both versions: the nodes, the CPU requests, no public services, and
+  more memory for the driver. The rest is in `../k8s/go` and in `e2e/deploy/eks` of `wsgw-jakarta`.
+- **To reach a service**, e.g. Prometheus:
+  `kubectl --context wsgw-eks -n monitoring port-forward service/prometheus-service 9090:80`
+
 ## kubectl
 
 `eks-up` adds the context `wsgw-eks`, but doesn't switch to it, so that nothing lands on EKS by accident:

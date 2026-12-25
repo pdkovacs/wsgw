@@ -12,6 +12,8 @@ env:
   IMAGE_REPO: wsgw
 
 vars:
+  # The cluster to deploy to, whatever the current context is. The images are built into minikube's Docker
+  KUBE_CONTEXT: '{{.KUBE_CONTEXT | default "minikube"}}'
   EXECUTABLE: wsgw
   APP: ./cmd/wsgw
   GOOS: linux
@@ -96,5 +98,5 @@ tasks:
   cluster:
     cmds:
       - task: image
-      - kubectl apply -f deploy/k8s/valkey-deployment.yaml
-      - kubectl apply -f deploy/k8s/valkey-service.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} apply -f deploy/k8s/valkey-deployment.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} apply -f deploy/k8s/valkey-service.yaml

@@ -1,6 +1,8 @@
 version: "3"
 
 vars:
+  # The cluster to deploy to, whatever the current context is. The images are built into minikube's Docker
+  KUBE_CONTEXT: '{{.KUBE_CONTEXT | default "minikube"}}'
   NAMESPACE: '{{.NAMESPACE | default "wsgw-e2e" }}'
   CONNECTION_TRACKING: '{{.CONNECTION_TRACKING | default "valkey"}}'
   # Empty for in-memory, which the app refuses a URL for
@@ -19,25 +21,25 @@ tasks:
       - sh: '[ "{{.TRACES}}" = on ] || [ "{{.TRACES}}" = off ]'
         msg: "TRACES has to be on or off"
     cmds:
-      - kubectl -n {{.NAMESPACE}} create configmap wsgw-traces
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} create configmap wsgw-traces
           --from-literal=OTEL_TRACES_SAMPLER={{if eq .TRACES "on"}}parentbased_always_on{{else}}always_off{{end}}
-          --dry-run=client -o yaml | kubectl -n {{.NAMESPACE}} apply -f -
+          --dry-run=client -o yaml | kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f -
   log-mode:
     desc: Make the pods started after this write their logs in the background or directly (LOG_IN_BACKGROUND=on|off)
     preconditions:
       - sh: '[ "{{.LOG_IN_BACKGROUND}}" = on ] || [ "{{.LOG_IN_BACKGROUND}}" = off ]'
         msg: "LOG_IN_BACKGROUND has to be on or off"
     cmds:
-      - kubectl -n {{.NAMESPACE}} create configmap wsgw-logging
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} create configmap wsgw-logging
           --from-literal=LOG_IN_BACKGROUND={{.LOG_IN_BACKGROUND}}
-          --dry-run=client -o yaml | kubectl -n {{.NAMESPACE}} apply -f -
+          --dry-run=client -o yaml | kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f -
   dynamodb:
     cmds:
-      - kubectl -n {{.NAMESPACE}} apply -f ./dynamodb/dyamodb.yaml
-      - kubectl -n {{.NAMESPACE}} wait --for=condition=available --timeout=120s deployment/dynamodb-local
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f ./dynamodb/dyamodb.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} wait --for=condition=available --timeout=120s deployment/dynamodb-local
       - |
         pkill -f "port-forward service/dynamodb-local" 2>/dev/null || true
-        kubectl -n {{.NAMESPACE}} port-forward service/dynamodb-local 8000:8000 &
+        kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} port-forward service/dynamodb-local 8000:8000 &
         PF_PID=$!
         trap "/bin/kill $PF_PID 2>/dev/null" EXIT
         until nc -z localhost 8000 2>/dev/null; do sleep 0.2; done
@@ -68,9 +70,9 @@ tasks:
         pwcreds="${pwcreds}]"
         echo "pwcreds: $pwcreds"
 
-        if ! kubectl -n {{.NAMESPACE}} get secrets wsgw-e2e-app-users > /dev/null;
+        if ! kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} get secrets wsgw-e2e-app-users > /dev/null;
         then
-          kubectl -n {{.NAMESPACE}} create secret generic wsgw-e2e-app-users "--from-literal=PASSWORD_CREDENTIALS=$pwcreds"
+          kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} create secret generic wsgw-e2e-app-users "--from-literal=PASSWORD_CREDENTIALS=$pwcreds"
         fi
   postgres-secret:
     cmds:
@@ -82,16 +84,16 @@ tasks:
           echo "PGPASSWORD must be set (in ~/.postgres.secrets or in the environment)" >&2
           exit 1
         fi
-        if ! kubectl -n {{.NAMESPACE}} get secret wsgw-e2e-app-postgres > /dev/null 2>&1; then
-          kubectl -n {{.NAMESPACE}} create secret generic wsgw-e2e-app-postgres \
+        if ! kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} get secret wsgw-e2e-app-postgres > /dev/null 2>&1; then
+          kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} create secret generic wsgw-e2e-app-postgres \
             "--from-literal=PGPASSWORD=$PGPASSWORD"
         fi
   postgres:
     cmds:
       - task: postgres-secret
-      - kubectl -n {{.NAMESPACE}} apply -f ../../../../deploy/k8s/postgres-deployment.yaml
-      - kubectl -n {{.NAMESPACE}} apply -f ../../../../deploy/k8s/postgres-service.yaml
-      - kubectl -n {{.NAMESPACE}} wait --for=condition=available --timeout=120s deployment/postgres
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f ../../../../deploy/k8s/postgres-deployment.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f ../../../../deploy/k8s/postgres-service.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} wait --for=condition=available --timeout=120s deployment/postgres
   app:
     preconditions:
       # Each instance would track only the connections it was told about, and push to no one else
@@ -101,45 +103,45 @@ tasks:
       - task: userdb
       - task: traces
       - task: log-mode
-      - kubectl -n {{.NAMESPACE}} apply -f ../../../../deploy/k8s/valkey-deployment.yaml
-      - kubectl -n {{.NAMESPACE}} apply -f ../../../../deploy/k8s/valkey-service.yaml
-      - kubectl -n {{.NAMESPACE}} wait --for=condition=available --timeout=120s deployment/valkey
-      - kubectl -n {{.NAMESPACE}} create configmap wsgw-e2e-app-config
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f ../../../../deploy/k8s/valkey-deployment.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f ../../../../deploy/k8s/valkey-service.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} wait --for=condition=available --timeout=120s deployment/valkey
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} create configmap wsgw-e2e-app-config
           --from-literal=CONNECTION_TRACKING={{.CONNECTION_TRACKING}}
           --from-literal=CONNECTION_TRACKING_URL={{.CONNECTION_TRACKING_URL}}
-          --dry-run=client -o yaml | kubectl -n {{.NAMESPACE}} apply -f -
-      - kubectl -n {{.NAMESPACE}} apply -f ./app/e2e-app.yaml
+          --dry-run=client -o yaml | kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f -
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f ./app/e2e-app.yaml
       # The manifest leaves replicas out, so that applying it doesn't reset the count
-      - kubectl -n {{.NAMESPACE}} scale deployment/wsgw-e2e-app --replicas={{.E2EAPP_SCALE}}
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} scale deployment/wsgw-e2e-app --replicas={{.E2EAPP_SCALE}}
       # The tag is the same on every build: restart so the pods pick up the new image
-      - kubectl -n {{.NAMESPACE}} rollout restart deployment/wsgw-e2e-app
-      - kubectl -n {{.NAMESPACE}} rollout status deployment/wsgw-e2e-app --timeout=120s
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} rollout restart deployment/wsgw-e2e-app
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} rollout status deployment/wsgw-e2e-app --timeout=120s
       # After the instances' headless service: Envoy's service then takes over the name wsgw-e2e-app
       - task: app-proxy
   app-proxy:
     desc: (Re)deploy Envoy, which balances the requests over the e2e app's instances
     cmds:
-      - kubectl -n {{.NAMESPACE}} create configmap wsgw-e2e-app-proxy-config
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} create configmap wsgw-e2e-app-proxy-config
           --from-file=envoy.yaml=./app/envoy.yaml
-          --dry-run=client -o yaml | kubectl -n {{.NAMESPACE}} apply -f -
-      - kubectl -n {{.NAMESPACE}} apply -f ./app/app-proxy.yaml
+          --dry-run=client -o yaml | kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f -
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f ./app/app-proxy.yaml
       # Envoy reads its config only at start: restart so a change to it takes effect
-      - kubectl -n {{.NAMESPACE}} rollout restart deployment/wsgw-e2e-app-proxy
-      - kubectl -n {{.NAMESPACE}} rollout status deployment/wsgw-e2e-app-proxy --timeout=120s
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} rollout restart deployment/wsgw-e2e-app-proxy
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} rollout status deployment/wsgw-e2e-app-proxy --timeout=120s
   driver:
     cmds:
       - task: userdb
       - task: traces
       - |
-        kubectl -n {{.NAMESPACE}} apply -f ./driver/e2e-driver.yaml
+        kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f ./driver/e2e-driver.yaml
 
         echo "==== Rescaling wsgw-e2e-driver, maybe...."
         driver_scale="{{.E2EDRV_SCALE}}"
         if [ -z "$driver_scale" ]; then
           echo "E2EDRV_SCALE not set; redploying wsgw-e2e-driver with the current scale..."
-          kubectl -n {{.NAMESPACE}} rollout restart deployment wsgw-e2e-driver
+          kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} rollout restart deployment wsgw-e2e-driver
         else
           echo "Rescaling wsgw-e2e-driver to $driver_scale"
-          kubectl -n {{.NAMESPACE}} scale deployment wsgw-e2e-driver --replicas 0
-          kubectl -n {{.NAMESPACE}} scale deployment wsgw-e2e-driver --replicas $driver_scale
+          kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} scale deployment wsgw-e2e-driver --replicas 0
+          kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} scale deployment wsgw-e2e-driver --replicas $driver_scale
         fi

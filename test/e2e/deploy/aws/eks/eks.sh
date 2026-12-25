@@ -15,20 +15,7 @@ context=wsgw-eks
 project_tag=wsgw-e2e-eks
 stop_after_hours=${STOP_AFTER_HOURS:-8}
 
-# Always the restricted profile, whatever the calling shell has set. Keys in the environment would win over it.
-unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
-export AWS_PROFILE=wsgw-eks-test AWS_REGION=eu-west-1 AWS_PAGER=""
-
-check_profile() {
-  local arn
-  arn=$(aws sts get-caller-identity --query Arn --output text) || {
-    echo "Sign in first: aws sso login --profile $AWS_PROFILE" >&2
-    exit 1
-  }
-  [[ $arn == *:assumed-role/AWSReservedSSO_WsgwEksTest_* ]] && return
-  echo "The profile $AWS_PROFILE has to use the permission set WsgwEksTest, see ../eks-admin/README.md" >&2
-  exit 1
-}
+source ../profile.sh
 
 own_address() {
   local ip

@@ -2,6 +2,10 @@ version: "3"
 
 # Terraform's own arguments go after "--", e.g. `task e2e:eks-up -- -auto-approve`
 
+vars:
+  REPO:
+    sh: git rev-parse --show-toplevel
+
 tasks:
   eks-up:
     desc: Create the EKS cluster for the load tests, and stop its nodes after STOP_AFTER_HOURS (8)
@@ -21,3 +25,38 @@ tasks:
     desc: List what is left of the EKS cluster. Fails if there is anything
     cmds:
       - ./eks.sh check
+  eks-repos-up:
+    desc: Create the image repositories for EKS, of both versions
+    interactive: true
+    cmds:
+      - ../ecr/repos.sh apply {{.CLI_ARGS}}
+  eks-repos-down:
+    desc: Delete the image repositories for EKS, with all their images
+    interactive: true
+    cmds:
+      - ../ecr/repos.sh destroy {{.CLI_ARGS}}
+  eks-push:
+    desc: Build this version's images from the committed code, and push them for EKS
+    cmds:
+      - ../ecr/push.sh go/wsgw "{{.REPO}}/deploy/docker"
+          sh -ec 'cd "{{.REPO}}"; task build; cp cmd/wsgw deploy/docker/'
+      - ../ecr/push.sh go/app "{{.REPO}}/test/e2e/app/image"
+          sh -ec 'cd "{{.REPO}}/test/e2e/app"; task app; cp cmd/app image/wsgw-e2e-app'
+      - ../ecr/push.sh go/driver "{{.REPO}}/test/e2e/driver/image"
+          sh -ec 'cd "{{.REPO}}/test/e2e/driver"; task driver; cp cmd/wsgw-e2e-driver image/'
+  eks-monitoring:
+    desc: Deploy Prometheus and Alloy to the EKS cluster
+    cmds:
+      - ../k8s/deploy.sh monitoring
+  eks-deploy:
+    desc: Deploy this version to the EKS cluster, switched off. Needs eks-push first
+    cmds:
+      - ../k8s/deploy.sh deploy go ../k8s/go
+  eks-on:
+    desc: Switch this version on in the EKS cluster, and the other one off
+    cmds:
+      - ../k8s/deploy.sh on go
+  eks-off:
+    desc: Switch both versions off in the EKS cluster
+    cmds:
+      - ../k8s/deploy.sh off
