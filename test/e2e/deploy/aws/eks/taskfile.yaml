@@ -1,0 +1,23 @@
+version: "3"
+
+# Terraform's own arguments go after "--", e.g. `task e2e:eks-up -- -auto-approve`
+
+tasks:
+  eks-up:
+    desc: Create the EKS cluster for the load tests, and stop its nodes after STOP_AFTER_HOURS (8)
+    interactive: true
+    cmds:
+      - ./eks.sh up {{.CLI_ARGS}}
+  eks-extend:
+    desc: Restart the timer that stops the EKS nodes, and start them if they have stopped
+    cmds:
+      - ./eks.sh extend
+  eks-down:
+    desc: Delete the EKS cluster and its network, and check that nothing is left
+    interactive: true
+    cmds:
+      - ./eks.sh down {{.CLI_ARGS}}
+  eks-check:
+    desc: List what is left of the EKS cluster. Fails if there is anything
+    cmds:
+      - ./eks.sh check

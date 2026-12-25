@@ -10,6 +10,11 @@ includes:
   k8s-impl:
     taskfile: ./deploy/k8s/taskfile.yaml
     dir: ./deploy/k8s
+  # eks-up, eks-down and the like
+  eks:
+    taskfile: ./deploy/aws/eks/taskfile.yaml
+    dir: ./deploy/aws/eks
+    flatten: true
 
 env:
   IMAGE_REPO: wsgw
