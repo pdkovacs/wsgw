@@ -1,0 +1,52 @@
+# For the rounds on EKS: a pod on every node, for reading the app's log files there and for measuring the network.
+# It does nothing until a script uses it. The small CPU request makes it give way when the node is busy.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: wsgw-rounds
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-tools
+  namespace: wsgw-rounds
+spec:
+  selector:
+    matchLabels:
+      app: node-tools
+  template:
+    metadata:
+      labels:
+        app: node-tools
+    spec:
+      terminationGracePeriodSeconds: 1
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: logs
+          # Its awk is mawk, which the scripts need for -W interactive
+          image: debian:12-slim
+          command: [sleep, infinity]
+          volumeMounts:
+            - name: logs
+              mountPath: /var/log/pods
+              readOnly: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 128Mi
+        - name: ping
+          image: busybox:1.37
+          command: [sleep, infinity]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 8Mi
+            limits:
+              memory: 32Mi
+      volumes:
+        - name: logs
+          hostPath:
+            path: /var/log/pods

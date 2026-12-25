@@ -1,0 +1,98 @@
+# What the Job with the rounds may do in the cluster: read and scale the two versions, and run commands in their pods.
+# What it may do in AWS is in ../../deploy/aws/eks-admin/roles.tf.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rounds
+  namespace: wsgw-rounds
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: wsgw-rounds-exec
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [get, create]
+  - apiGroups: [apps]
+    resources: [deployments, daemonsets]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: wsgw-rounds-scale
+rules:
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [get, update, patch]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: wsgw-rounds-nodes
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: wsgw-rounds-nodes
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: wsgw-rounds-nodes }
+subjects: [{ kind: ServiceAccount, name: rounds, namespace: wsgw-rounds }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: wsgw-rounds-exec
+  namespace: wsgw-e2e
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: wsgw-rounds-exec }
+subjects: [{ kind: ServiceAccount, name: rounds, namespace: wsgw-rounds }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: wsgw-rounds-scale
+  namespace: wsgw-e2e
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: wsgw-rounds-scale }
+subjects: [{ kind: ServiceAccount, name: rounds, namespace: wsgw-rounds }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: wsgw-rounds-exec
+  namespace: wsgw-jakarta
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: wsgw-rounds-exec }
+subjects: [{ kind: ServiceAccount, name: rounds, namespace: wsgw-rounds }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: wsgw-rounds-scale
+  namespace: wsgw-jakarta
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: wsgw-rounds-scale }
+subjects: [{ kind: ServiceAccount, name: rounds, namespace: wsgw-rounds }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: wsgw-rounds-exec
+  namespace: monitoring
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: wsgw-rounds-exec }
+subjects: [{ kind: ServiceAccount, name: rounds, namespace: wsgw-rounds }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: wsgw-rounds-exec
+  namespace: wsgw-rounds
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: wsgw-rounds-exec }
+subjects: [{ kind: ServiceAccount, name: rounds, namespace: wsgw-rounds }]

@@ -36,7 +36,7 @@ tasks:
     cmds:
       - ../ecr/repos.sh destroy {{.CLI_ARGS}}
   eks-push:
-    desc: Build this version's images from the committed code, and push them for EKS
+    desc: Build the images of this version and of the rounds from the committed code, and push them for EKS
     cmds:
       - ../ecr/push.sh go/wsgw "{{.REPO}}/deploy/docker"
           sh -ec 'cd "{{.REPO}}"; task build; cp cmd/wsgw deploy/docker/'
@@ -44,6 +44,7 @@ tasks:
           sh -ec 'cd "{{.REPO}}/test/e2e/app"; task app; cp cmd/app image/wsgw-e2e-app'
       - ../ecr/push.sh go/driver "{{.REPO}}/test/e2e/driver/image"
           sh -ec 'cd "{{.REPO}}/test/e2e/driver"; task driver; cp cmd/wsgw-e2e-driver image/'
+      - ../ecr/push.sh rounds "{{.REPO}}/test/e2e/rounds/rounds" true
   eks-monitoring:
     desc: Deploy Prometheus and Alloy to the EKS cluster
     cmds:
@@ -60,3 +61,19 @@ tasks:
     desc: Switch both versions off in the EKS cluster
     cmds:
       - ../k8s/deploy.sh off
+  eks-rounds:
+    desc: "Run the rounds of both versions in the EKS cluster, without this machine: task e2e:eks-rounds -- <label>"
+    cmds:
+      - ../../../rounds/eks/remote.sh start {{.CLI_ARGS}}
+  eks-rounds-log:
+    desc: Follow the rounds that run in the EKS cluster
+    cmds:
+      - ../../../rounds/eks/remote.sh log
+  eks-rounds-cancel:
+    desc: Stop the rounds that run in the EKS cluster. The nodes go on
+    cmds:
+      - ../../../rounds/eks/remote.sh cancel
+  eks-rounds-fetch:
+    desc: Copy the results of the rounds on EKS from S3
+    cmds:
+      - ../../../rounds/eks/remote.sh fetch

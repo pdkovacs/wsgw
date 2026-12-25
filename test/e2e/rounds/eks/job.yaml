@@ -1,0 +1,42 @@
+# remote.sh fills in the registry and the tag, and creates the settings
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rounds
+  namespace: wsgw-rounds
+spec:
+  backoffLimit: 0 # a second try would measure something else than the first one
+  template:
+    metadata:
+      labels:
+        app: rounds
+    spec:
+      serviceAccountName: rounds
+      restartPolicy: Never
+      # If the timer stops the nodes: enough for uploading what there is
+      terminationGracePeriodSeconds: 120
+      nodeSelector:
+        wsgw-e2e/role: monitoring
+      containers:
+        - name: rounds
+          image: ECR_REGISTRY/wsgw-e2e/rounds:GIT_COMMIT
+          envFrom:
+            - configMapRef:
+                name: rounds-settings
+          # Ready once it has uploaded something: from then on, nobody has to watch it
+          readinessProbe:
+            exec:
+              command: [test, -e, /tmp/uploaded]
+            periodSeconds: 2
+          volumeMounts:
+            - name: rounds
+              mountPath: /rounds
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+      volumes:
+        - name: rounds
+          emptyDir: {}

@@ -1,0 +1,54 @@
+diff -urN a/pkgs/logging/async.go b/pkgs/logging/async.go
+--- a/pkgs/logging/async.go	1970-01-01 01:00:00.000000000 +0100
++++ b/pkgs/logging/async.go	2026-12-24 13:28:27.888649402 +0100
+@@ -0,0 +1,38 @@
++package logging
++
++import (
++	"bufio"
++	"os"
++	"slices"
++
++	"github.com/gin-gonic/gin"
++)
++
++// asyncWriter writes to stdout from one goroutine, so that a request doesn't wait for stdout. When its queue is full,
++// writing waits: no line is lost. Only for measuring: the lines still queued when the process ends are lost.
++type asyncWriter chan []byte
++
++var stdout = newAsyncWriter()
++
++func init() {
++	gin.DefaultWriter = stdout
++}
++
++func newAsyncWriter() asyncWriter {
++	lines := make(asyncWriter, 8192)
++	go func() {
++		out := bufio.NewWriterSize(os.Stdout, 64*1024)
++		for line := range lines {
++			_, _ = out.Write(line)
++			if len(lines) == 0 {
++				_ = out.Flush()
++			}
++		}
++	}()
++	return lines
++}
++
++func (w asyncWriter) Write(p []byte) (int, error) {
++	w <- slices.Clone(p) // zerolog uses its buffer again
++	return len(p), nil
++}
+diff -urN a/pkgs/logging/logging.go b/pkgs/logging/logging.go
+--- a/pkgs/logging/logging.go	2026-12-24 13:28:27.885665742 +0100
++++ b/pkgs/logging/logging.go	2026-12-24 13:28:27.887912076 +0100
+@@ -52,7 +52,7 @@
+ 		zerolog.ErrorStackMarshaler = pkgerrors.MarshalStack
+ 		zerolog.TimeFieldFormat = time.RFC3339Nano
+ 
+-		var output io.Writer = os.Stdout
++		var output io.Writer = stdout
+ 
+ 		isDevelopmentEnv := func() bool {
+ 			return os.Getenv("APP_ENV") == "development"

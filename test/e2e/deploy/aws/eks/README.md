@@ -44,8 +44,8 @@ task e2e:eks-deploy        # in both repos: deploys the version, switched off
 task e2e:eks-on            # in the repo of the version to run: switches the other one off
 ```
 
-Then `task e2e:eks-rounds -- <label>` in `wsgw-jakarta` runs the load tests, without needing this machine: see
-`scripts/e2e-rounds/README.md` there. They switch the versions on and off themselves, so `eks-on` is only for trying one out.
+Then `task e2e:eks-rounds -- <label>` in this repo runs the load tests, without needing this machine: see
+[test/e2e/rounds](../../../rounds/README.md). They switch the versions on and off themselves, so `eks-on` is only for trying one out.
 
 - **Images** are tagged with the commit, so `eks-push` refuses uncommitted changes, except in `.md` files. `eks-deploy` takes
   the images of the current commit, or of `IMAGE_TAG`.
