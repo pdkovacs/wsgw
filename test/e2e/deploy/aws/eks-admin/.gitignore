@@ -1,0 +1,5 @@
+.terraform
+terraform.tfstate*
+# Your user name and email address
+*.auto.tfvars
+*.tfplan
