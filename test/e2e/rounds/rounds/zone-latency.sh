@@ -8,7 +8,7 @@
 set -euo pipefail
 export CLUSTER=eks
 source "$(dirname "$0")/cluster.sh"
-prepare_push_logs
+deploy_node_tools
 
 # pod, IP address, node group and zone of each node
 mapfile -t pods < <($tools get pods -l app=node-tools -o jsonpath='{range .items[*]}{.metadata.name} {.status.podIP} {.spec.nodeName}{"\n"}{end}' |

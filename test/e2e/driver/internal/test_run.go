@@ -53,6 +53,7 @@ type testRun struct {
 	testDataChunkSize int
 	runId             string
 	dlvrTracker       *deliveryTracker
+	dlvrTimes         *deliveryTimes
 	monitoring        *clientMonitoring
 	clients           []*client
 	notifyCompleted   func()
@@ -68,6 +69,7 @@ func newTestRun(userCount int, testDataPartionCount int, notifyCompleted func())
 		testDataChunkSize: testDataPartionCount,
 		runId:             runId,
 		dlvrTracker:       newDeliveryTracker(),
+		dlvrTimes:         &deliveryTimes{},
 		monitoring:        monitoring,
 		notifyCompleted:   notifyCompleted,
 		httpClient:        newHTTPClient(),
@@ -90,7 +92,7 @@ func (r *testRun) createConnectRunClients(ctx context.Context, conf config.Confi
 	var errs []error
 	for _, credentials := range testUsers {
 		wg.Go(func() {
-			cli := newClient(credentials, conf.WsgwUri, r.dlvrTracker, r.monitoring, r.runId)
+			cli := newClient(credentials, conf.WsgwUri, r.dlvrTracker, r.dlvrTimes, r.monitoring, r.runId)
 			clientContext := zerolog.Ctx(ctx).With().Str("clientUser", credentials.Username).Logger().WithContext(ctx)
 			if connErr := cli.connectAndListen(clientContext); connErr != nil {
 				logger.Error().Stack().Err(connErr).Msg("connectAndListen")
@@ -220,6 +222,12 @@ func (r *testRun) sendTestDataChunk(ctx context.Context, chunkToSend []dto.E2EMe
 	}
 
 	return nil
+}
+
+func (r *testRun) recordDeliverySummary(ctx context.Context) {
+	if summary, delivered := r.dlvrTimes.summarize(); delivered {
+		r.monitoring.recordDeliverySummary(ctx, summary)
+	}
 }
 
 func (r *testRun) forceEndOutstandingMessageSpans(reason string) int {

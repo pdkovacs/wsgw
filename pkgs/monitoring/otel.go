@@ -161,6 +161,19 @@ func CreateGague(otelScope string, name string, description string, unit string)
 	return speedGauge
 }
 
+func CreateFloat64Gauge(otelScope string, name string, description string, unit string) metric_api.Float64Gauge {
+	gauge, err := otel.Meter(otelScope).Float64Gauge(
+		name,
+		metric_api.WithDescription(description),
+		metric_api.WithUnit(unit),
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	return gauge
+}
+
 func CreateUpDownCounter(otelScope string, name string, description string, unit string) metric_api.Int64UpDownCounter {
 	meter := otel.Meter(otelScope)
 

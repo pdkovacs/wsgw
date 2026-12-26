@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/rs/xid"
+	"github.com/rs/zerolog"
 )
 
 // RequestLogger logs each request, and puts a logger with the request's details in its context.
@@ -34,7 +35,12 @@ func RequestLogger(unitName string) func(g *gin.Context) {
 				panic(panicVal)                             // continue panicking
 			}
 
-			l.Info().
+			// A line for every push would be too much for production, unless something is wrong with it
+			level := zerolog.DebugLevel
+			if statusCode >= http.StatusBadRequest {
+				level = zerolog.InfoLevel
+			}
+			l.WithLevel(level).
 				Int("status_code", statusCode).
 				Dur("elapsed_ms", time.Since(start)).
 				Msg("incoming request finished")

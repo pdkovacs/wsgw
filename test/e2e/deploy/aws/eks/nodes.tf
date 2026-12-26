@@ -1,27 +1,6 @@
 resource "aws_launch_template" "node" {
   name = "${local.cluster_name}-node"
 
-  # The app logs a line or more for every push. With the kubelet's default of 10 MB per file, most of a run would be
-  # rotated away before the round scripts have read it.
-  user_data = base64encode(<<-EOT
-    MIME-Version: 1.0
-    Content-Type: multipart/mixed; boundary="BOUNDARY"
-
-    --BOUNDARY
-    Content-Type: application/node.eks.aws
-
-    apiVersion: node.eks.aws/v1alpha1
-    kind: NodeConfig
-    spec:
-      kubelet:
-        config:
-          containerLogMaxSize: 1Gi
-          containerLogMaxFiles: 3
-
-    --BOUNDARY--
-  EOT
-  )
-
   block_device_mappings {
     device_name = "/dev/xvda"
     ebs {

@@ -1,5 +1,5 @@
-# For the rounds on EKS: a pod on every node, for reading the app's log files there and for measuring the network.
-# It does nothing until a script uses it. The small CPU request makes it give way when the node is busy.
+# For the rounds on EKS: a pod on every node, for measuring the network between them. It does nothing until
+# zone-latency.sh uses it. The small CPU request makes it give way when the node is busy.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -23,20 +23,6 @@ spec:
       tolerations:
         - operator: Exists
       containers:
-        - name: logs
-          # Its awk is mawk, which the scripts need for -W interactive
-          image: debian:12-slim
-          command: [sleep, infinity]
-          volumeMounts:
-            - name: logs
-              mountPath: /var/log/pods
-              readOnly: true
-          resources:
-            requests:
-              cpu: 10m
-              memory: 16Mi
-            limits:
-              memory: 128Mi
         - name: ping
           image: busybox:1.37
           command: [sleep, infinity]
@@ -46,7 +32,3 @@ spec:
               memory: 8Mi
             limits:
               memory: 32Mi
-      volumes:
-        - name: logs
-          hostPath:
-            path: /var/log/pods

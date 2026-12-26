@@ -130,7 +130,7 @@ func (s *Server) stop(ctx context.Context) error {
 }
 
 func createWsgwRequestHandler(configuration config.Config, app *appclient.Client, createConnectionId func(ctx context.Context) contract.ConnectionID) (*gin.Engine, *wsConnections) {
-	rootEngine := gin.Default()
+	rootEngine := logging.NewGinEngine()
 
 	rootEngine.Use(logging.RequestLogger("websocketGatewayServer"))
 

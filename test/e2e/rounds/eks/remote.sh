@@ -51,7 +51,7 @@ start() {
   registry=$(registry)
   run=$(date +%m%d-%H%M)-$label
 
-  prepare_push_logs
+  deploy_node_tools
   $tools delete job rounds --ignore-not-found > /dev/null
   for name in VERSIONS BLOCKS USERS APPS GAP GO_RUNS JAVA_RUNS SAMPLE_INTERVAL KEEP_NODES; do
     [ -z "${!name:-}" ] || settings+=("--from-literal=$name=${!name}")

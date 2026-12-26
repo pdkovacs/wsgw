@@ -18,6 +18,7 @@ type clientMonitoring struct {
 	incdMsgTextMismatchCounter       func(ctx context.Context)
 	recordDeliveryDurationMs         func(ctx context.Context, deliveryTime time.Duration)
 	recordDeliveryDurationUs         func(ctx context.Context, deliveryTime time.Duration)
+	recordDeliverySummary            func(ctx context.Context, summary deliverySummary)
 }
 
 func createMetrics(runId string) *clientMonitoring {
@@ -35,6 +36,11 @@ func createMetrics(runId string) *clientMonitoring {
 		metric.WithExplicitBucketBoundaries(0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2000, 4000, 8000, 16000),
 	)
 	deliveryDurationHistogramUs := monitoring.CreateHistogram(config.OtelScope, "ws.e2e.test.delivery.duration.us", "Message delivery duration in microseconds", "us")
+
+	// Set once, when the run is over. The names already have the unit that Prometheus would append
+	firstDelivery := createSecondsGauge("ws.e2e.test.run.first.delivery.timestamp.seconds", "When the run's first message arrived, in Unix time")
+	lastDelivery := createSecondsGauge("ws.e2e.test.run.last.delivery.timestamp.seconds", "When the run's last message arrived, in Unix time")
+	stalled := createSecondsGauge("ws.e2e.test.run.stalled.seconds", "How long no message arrived between the first and the last one: all gaps of 10 ms or more")
 
 	attributes := metric.WithAttributes(attribute.KeyValue{Key: "runId", Value: attribute.StringValue(runId)})
 
@@ -60,7 +66,20 @@ func createMetrics(runId string) *clientMonitoring {
 		recordDeliveryDurationUs: func(ctx context.Context, deliveryDuration time.Duration) {
 			deliveryDurationHistogramUs.Record(ctx, float64(deliveryDuration.Microseconds()), attributes)
 		},
+		recordDeliverySummary: func(ctx context.Context, summary deliverySummary) {
+			firstDelivery.Record(ctx, unixSeconds(summary.first), attributes)
+			lastDelivery.Record(ctx, unixSeconds(summary.last), attributes)
+			stalled.Record(ctx, summary.stalled.Seconds(), attributes)
+		},
 	}
+}
+
+func unixSeconds(t time.Time) float64 {
+	return float64(t.UnixMicro()) / 1e6
+}
+
+func createSecondsGauge(name string, desc string) metric.Float64Gauge {
+	return monitoring.CreateFloat64Gauge(config.OtelScope, name, desc, "s")
 }
 
 func createCounter(name string, desc string) metric.Int64Counter {

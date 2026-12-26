@@ -103,6 +103,17 @@ open_prometheus() {
   export PROMETHEUS_URL=$service_url
 }
 
+# check_prometheus: whether it answers
+check_prometheus() {
+  # In a subshell, so that PROMETHEUS_URL isn't kept: the port-forward doesn't live that long
+  (
+    open_prometheus || exit
+    curl -sf -m 10 "$PROMETHEUS_URL/-/ready" > /dev/null && result=0 || result=1
+    close_services
+    exit "$result"
+  )
+}
+
 # start_test_run <version> <users>
 start_test_run() {
   open_service "$(namespace_of "$1")" "$driver" 8080
@@ -111,48 +122,20 @@ start_test_run() {
   close_services
 }
 
-# --- The app's log, filtered on its node while the run is going: it can be hundreds of MB, too much to fetch.
-# start_push_log <version> <app pod>: prints the filtered log until stop_push_log. Lines with "pid" are for stopping it.
-
+# --- A pod on each node of the EKS cluster, for measuring the network between them
 tools="kubectl --context $context -n wsgw-rounds"
-# On EKS, there is no way into the nodes, so a pod on each of them reads the log files
-prepare_push_logs() {
-  [ "$CLUSTER" = eks ] || return 0
-  # The Job may not deploy it: these pods can read the nodes' files. remote.sh has done it already.
+deploy_node_tools() {
+  # The Job may not deploy it. remote.sh has done it already.
   in_cluster || $tools apply -f "$here/../eks/node-tools.yaml" > /dev/null
   $tools rollout status daemonset/node-tools --timeout=180s | tail -1
 }
-tools_pod_on() { $tools get pods -l app=node-tools --field-selector="spec.nodeName=$1" -o jsonpath='{.items[0].metadata.name}'; }
-node_of() { kube "$1" get pod "$2" -o jsonpath='{.spec.nodeName}'; }
 
-docker_id_of() {
-  local id
-  id=$(kube "$1" get pod "$2" -o jsonpath='{.status.containerStatuses[0].containerID}')
-  echo "${id#docker://}"
-}
-
-start_push_log() {
-  local filter
-  filter=$(cat "$here/push-filter.awk")
-  [[ $filter != *\'* ]] || { echo "push-filter.awk must not contain single quotes" >&2; return 1; }
-  if [ "$CLUSTER" = minikube ]; then
-    minikube ssh -- "docker logs -f --tail ${TAIL:-0} $(docker_id_of "$1" "$2") 2>&1 | awk -W interactive '$filter'" < /dev/null
-    return
-  fi
-  # tail -F also follows when the kubelet starts a new file. Stopping it, and not awk, lets awk finish what it has read.
-  $tools exec "$(tools_pod_on "$(node_of "$1" "$2")")" -c logs -- sh -c '
-    exec 3>&1
-    { tail -n "$2" -F $1 & echo "pid $!" >&3; wait; } | awk -W interactive "$3"
-  ' sh "/var/log/pods/$(namespace_of "$1")_$2_*/wsgw-e2e-app/0.log" "${TAIL:-0}" "$filter" < /dev/null
-}
-
-# stop_push_log <version> <app pod> <file with the filtered log>
-stop_push_log() {
-  local pid
-  if [ "$CLUSTER" = minikube ]; then
-    minikube ssh -- "pkill -f '[d]ocker logs -f --tail [a-z0-9]* $(docker_id_of "$1" "$2")'" 2> /dev/null < /dev/null || true
-    return
-  fi
-  pid=$(awk '$1 == "pid" { print $2; exit }' "$3")
-  [ -z "$pid" ] || $tools exec "$(tools_pod_on "$(node_of "$1" "$2")")" -c logs -- sh -c "kill $pid" || true
+# save_errors <version> <since> <directory>: the errors that the gateway, the app and the driver have logged
+save_errors() {
+  local pod
+  for pod in $(kube "$1" get pods -l 'app in (wsgw, wsgw-e2e-app, wsgw-e2e-driver)' -o jsonpath='{.items[*].metadata.name}'); do
+    kube "$1" logs "$pod" --since-time="$2" |
+      { grep -E '"level":"(error|fatal|panic|ERROR)"|^panic:|^fatal error:' || [ $? = 1 ]; } |
+      cut -c1-2000 > "$3/errors-$pod.txt"
+  done
 }

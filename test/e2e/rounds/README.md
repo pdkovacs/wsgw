@@ -69,7 +69,7 @@ What is different on EKS:
   part of its pod's: about four times as much as on minikube.
 - **`node gw`, `node app`, `node cl`** in the summary show which node was full while pushing. The gateway's has to be, and the
   others not, for a result to be about the gateway. `node` and `node µs/push` are about the gateway's node only.
-- **The app's log is read by a pod on its node** (`eks/node-tools.yaml`, in the namespace `wsgw-rounds`), which `round.sh` deploys.
+- **The gateway, the app and the driver log at `info` level**, as in production, and at `debug` level on minikube.
 - **Watch the timer** that stops the nodes: `task e2e:eks-extend` restarts it.
 
 ## The scripts
@@ -87,7 +87,7 @@ exactly what the image contains.
 | `summary.py` | The recorded rounds as a table, or with `--averages` one line per round |
 | `job.sh` | What the Job runs: `zone-latency.sh` and `compare.sh`, the uploads to S3, and stopping the nodes |
 
-`cluster.sh`, `pod-sampler.sh`, `push-filter.awk`, `kubeconfig.yaml` and `Dockerfile` are parts of these.
+`cluster.sh`, `pod-sampler.sh`, `kubeconfig.yaml` and `Dockerfile` are parts of these.
 
 **`eks/`: starting the Job from this machine.**
 
@@ -110,12 +110,16 @@ exactly what the image contains.
 
 ## How the numbers come about
 
-- **Pushes per second**: the pushes in the app's log, divided by the time from the first to the last. The app has to log at
-  debug level.
+- **Pushes per second**: the messages that arrived at the clients, divided by the time from the first to the last. The driver
+  counts and times them, and exports that as metrics (`ws_e2e_test_run_*` and `ws_e2e_test_delivery_*`, with the run's id).
+  Prometheus is therefore needed, but no particular log level.
+- **In the recordings up to section 20 of the measurements**, the pushes were counted in the app's log instead, by the time when the gateway had
+  answered. `summary.py` still reads those recordings.
+- **Errors**: from the logs of the gateway, the app and the driver, fetched after the round.
 - **Pause between runs** (`GAP`): longer than the 60 s after which Go closes idle connections.
-- **Clocks**: the pushes have the time of the app's node, and the start of a run that of the machine the scripts run on. On EKS, those two
-  clocks have to agree to within a second.
-- **Deliveries**: `round.sh` keeps them in the round's directory, because Prometheus is gone together with the EKS cluster.
+- **Clocks**: the deliveries have the time of the driver's node, and the CPU samples that of the node they are taken on. On EKS,
+  those clocks have to agree to well within a second. The start of a run has the time of the machine the scripts run on.
+- **Keeping them**: `round.sh` saves these metrics in the round's directory (`deliveries.json`), because Prometheus is gone together with the EKS cluster.
 - **Warm runs**: the averages leave out Go's first run, and Java's first four at the first user count.
 - **CPU time**: `µs/push` is what the app's and the gateway's pods use, from the start of the run until 5 s after the last
   push. `node µs/push` is what the whole machine uses between the first and the last push. It is only a rough guide at 128

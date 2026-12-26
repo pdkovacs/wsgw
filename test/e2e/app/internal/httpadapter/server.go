@@ -81,7 +81,7 @@ func (s *server) initEndpoints(ctx context.Context, conf config.Config) *gin.Eng
 		panic(fmt.Errorf("unable to create WSGW connection tracker %w", conntrackerErr))
 	}
 
-	rootEngine := gin.Default()
+	rootEngine := logging.NewGinEngine()
 	rootEngine.Use(logging.RequestLogger("e2etest-application"))
 	rootEngine.Use(monitoring.NewOtelTraceExtraction())
 

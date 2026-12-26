@@ -60,7 +60,7 @@ func CreateStartServer(serverCtx context.Context, conf config.Config) error {
 func initEndpoints(conf config.Config) *gin.Engine {
 	gob.Register(security.SessionData{})
 
-	rootEngine := gin.Default()
+	rootEngine := logging.NewGinEngine()
 	rootEngine.Use(logging.RequestLogger("e2etest-driver"))
 	rootEngine.Use(monitoring.NewOtelTraceExtraction())
 	rootEngine.Use(sessions.Sessions("mysession", memstore.NewStore([]byte("secret"))))
@@ -171,6 +171,8 @@ func runTestHandler(conf config.Config) func(g *gin.Context) {
 			logger.Debug().Msg("had enough waiting")
 			timedOut = true
 		}
+
+		run.recordDeliverySummary(runContext)
 
 		endReason := "test run handler finished before all deliveries were observed"
 		if timedOut {

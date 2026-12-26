@@ -56,7 +56,6 @@ everything shares 16 cores, and the CPU is full at 256 users.
 What still differs from a typical production setup, to be stated with the results:
 - Clients connect to the gateway directly, without a load balancer or TLS, and from inside the region.
 - The gateway has a node to itself, so that its limit can be measured.
-- The logs are at debug level, because the scripts count the pushes in them.
 - No NAT gateway. That doesn't affect the measured traffic, which stays inside the cluster's network.
 
 ## 4. Images and manifests (both repos)
@@ -68,6 +67,7 @@ What still differs from a typical production setup, to be stated with the result
   - **`LoadBalancer` to `ClusterIP`**: on EKS, the services could get public addresses, and the test passwords are in the repo
   - which node group and zone each pod runs in, and CPU requests. Both repos use the same file for these.
   - 8 GiB of memory for the driver, so that it doesn't limit the runs
+  - the log level: `info` for the gateway, the app and the driver, as in production. On minikube, it is `debug`.
 - Each version is deployed switched off, and `eks-on` switches between them, as they share the nodes.
 - The deploy tasks for minikube have an explicit `KUBE_CONTEXT` (`minikube` by default), so that nothing lands in the wrong cluster.
 - Monitoring: Alloy and Prometheus only, traces off. Loki would add load, and the rounds don't need it.
@@ -75,11 +75,12 @@ What still differs from a typical production setup, to be stated with the result
 ## 5. The round scripts (`test/e2e/rounds`)
 - Written, not used on AWS yet. Their README has the details.
 - `CLUSTER=eks` instead of `minikube`, which stays the default.
-- On EKS, a small pod on each node filters the pushes out of the app's log files there. `minikube ssh` and `docker logs` don't
-  exist on EKS. The kubelet's log size limit is raised in section 2, or lines would get lost.
+- **The results come from metrics**: the driver counts the deliveries of each run, and records when the first and the last one
+  arrived and how long the run stood still. So no log has to be at debug level. The scripts only read errors from the logs.
 - The runs are started and Prometheus is queried through `kubectl port-forward`.
 - The summary shows how busy the gateway's, the app's and the driver's node are during the pushes, to show that the gateway was
-  the limit. The CPU is sampled every 0.25 s on EKS: a run at 128 users lasts about half a second.
+  the limit. The CPU is sampled every 0.25 s on EKS: the pushes of a run at 128 users take
+  well under a second.
 - `zone-latency.sh` measures the round trip between the nodes.
 - **The rounds run as a Job in the cluster** (`task e2e:eks-rounds`), so the laptop can be off meanwhile:
   - It runs on the monitoring node, and starts with `zone-latency.sh`.
@@ -88,20 +89,43 @@ What still differs from a typical production setup, to be stated with the result
   - When everything is uploaded, it stops the nodes. `eks-down` still has to be run by hand.
 
 ## 6. Measure
-- Check first: a short run at 32 users per version, no missing messages, and the same numbers on minikube as before.
-- Then raise the users: 32, 64, 128, 256, 512.
-  - From the CPU time per push in section 20, 2 vCPUs would take at most about 25,000 pushes per second in Go, and 18,000 in
-    Java. The laptop was already at or above that at 128 users, so the gateway should be full early.
-  - The pushes grow with the square of the users: about 12,000 at 128, and 196,000 at 512. Above the limit, more users mostly
-    make the run longer, which gives steadier numbers.
-- If the app or the driver fills up first, enlarge that one.
+**The first session** finds the settings for the real series. A long series on minikube wouldn't tell them, and an hour on EKS
+costs little.
+
+1. **Check**: 32 users per version, with `KEEP_NODES=1`. No missing messages, and every pod on its node.
+2. **Find the range**: a few runs each at 64, 128, 256 and 512 users. Where is the gateway's node full, and are the app's and the
+   driver's not?
+   - A first estimate, from the CPU time per push at `info` level on the laptop (one short round, 128 users): 2 vCPUs would take
+     about 35,000-40,000 pushes per second in Go, and 20,000 in Java. The laptop itself reached 82,000 and 45,000.
+   - The pushes grow with the square of the users: about 12,000 at 128, 49,000 at 256 and 196,000 at 512. Above the limit, more
+     users mostly make the run longer, which gives steadier numbers.
+3. **Set the length of a run**: long enough for several CPU samples while pushing, so a second or more. More users are the simple
+   way.
+4. **Look at Java's warm-up**: one long series at the chosen number of users. The averages leave out four runs, but on the laptop,
+   Java was still getting faster in its seventh. On 2 vCPUs, it may take longer.
+
+**Then the real series**, as a Job:
+
 - At the levels that matter: Go and Java in turns, two blocks, as in section 20. Results go into a new section. They can't be
-  compared directly with section 20, which had one app instance.
+  compared directly with section 20, which had one app instance and logged at `debug` level.
 - Fetch the results with `eks-rounds-fetch`. Run `eks-down`, then check that no nodes, disks or load balancers are left.
 
 ## Time and cost
 - Creating the cluster takes 15-20 minutes, and each comparison about 50.
-- My guess is 1-2 USD per hour while it runs. I'll work it out from current prices before creating anything.
+- **About 1.33 USD per hour while it runs**, from AWS's public on-demand prices for `eu-west-1` on 2026-12-26, before tax:
+
+  | | USD per hour |
+  |---|---|
+  | App: 3 x `c7i.xlarge` | 0.57 |
+  | Driver: `c7i.2xlarge` | 0.38 |
+  | Monitoring: `m7i.large` | 0.11 |
+  | Gateway: `c7i.large` | 0.10 |
+  | EKS control plane | 0.10 |
+  | Disks (6 x 50 GB) and public addresses | 0.07 |
+
+- Traffic between zones costs another 0.02 USD per GB. When the nodes have stopped, the control plane's 0.10 is most of what is
+  left, until `eks-down`.
+- 8 hours are about 11 USD, and 100 USD are about 75 hours.
 - The account's vCPU quota has to allow 24.
 
 ## Later: several gateways
@@ -114,3 +138,15 @@ the app then discards a live connection. Two ways to solve it:
   Valkey, and forwards the push. It predates the congestion control, and Java never had it.
 
 The Go README rules out several gateways, so this would change direction. Measuring one gateway comes first in any case.
+
+### Would the driver have to be scaled, too?
+Not for one gateway, by the laptop's numbers at `info` level: the driver uses at most about as much CPU time as the gateway, and
+has 8 vCPUs instead of 2. With several gateways, it becomes likely.
+
+- **First, a bigger node.** 16 vCPUs cost about 0.38 USD more per hour and need no code, but the restricted profile only allows
+  instances up to `2xlarge` (`eks-admin/permission-set.tf`), and the vCPU quota has to allow it.
+- **Several drivers** don't work yet:
+  - Each logs in the first N users of the same list. Each would need a range of its own.
+  - Each has its own run, with its own id. Something would have to start them together.
+  - The deliveries can be added up, and the first and the last one found among all drivers. The time standing still can't be
+    combined: one driver may receive while another waits.

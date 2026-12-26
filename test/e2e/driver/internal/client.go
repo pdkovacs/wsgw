@@ -18,6 +18,7 @@ type client struct {
 	credentials        security.PasswordCredentials
 	ws                 *wsClient // currently used only for receiving push messages
 	outsandingMessages *deliveryTracker
+	deliveryTimes      *deliveryTimes
 	monitoring         *clientMonitoring
 	runId              string
 }
@@ -26,6 +27,7 @@ func newClient(
 	credentials security.PasswordCredentials,
 	wsgwUri string,
 	outsandingMessages *deliveryTracker,
+	deliveryTimes *deliveryTimes,
 	monitoring *clientMonitoring,
 	runId string,
 ) *client {
@@ -34,6 +36,7 @@ func newClient(
 		credentials:        credentials,
 		ws:                 ws,
 		outsandingMessages: outsandingMessages,
+		deliveryTimes:      deliveryTimes,
 		monitoring:         monitoring,
 		runId:              runId,
 	}
@@ -179,6 +182,8 @@ func (cli *client) processMsgFromApp(ctx context.Context, msgFromAppStr string) 
 	}
 	msgInRepo.span.AddEvent("delivered", trace.WithAttributes(eventAttrs...))
 
+	// Before markDelivered: the last one ends the run, which then summarizes the times
+	cli.deliveryTimes.add(receivedAt)
 	msgDone := cli.outsandingMessages.markDelivered(msgFromApp.Id, recipientName(cli.credentials.Username))
 	if msgDone != nil {
 		msgDone.span.End()

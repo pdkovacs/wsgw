@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One round of e2e load-test runs, of this gateway or the Go one (pdkovacs/wsgw). Records the pushes, and each pod's sockets,
-# CPU time and memory, while they go. Works with any number of app instances.
+# One round of e2e load-test runs, of this gateway or the Go one (pdkovacs/wsgw). Records each pod's sockets, CPU time and
+# memory, while they go. When the messages were delivered comes from the driver's metrics, through Prometheus. Works with any number of app instances.
 #
 #   round.sh <go|java> <label> <user-count> [runs]
 #   e.g. round.sh go http2-256 256
@@ -74,18 +74,15 @@ start_run() {
 }
 
 background=()
-log_readers=()
 stop_all() {
   trap - EXIT
   local i
   for i in "${!app_pods[@]}"; do
-    [ -e "$out/pushes-$i.txt" ] || continue
+    [ -e "$out/sockets-app-$i.txt" ] || continue
     stop_sampler "${app_pods[$i]}" "sockets-app-$i.txt"
-    stop_push_log "$version" "${app_pods[$i]}" "$out/pushes-$i.txt"
   done
   stop_sampler deployment/wsgw sockets-gateway.txt
   stop_sampler "deployment/$driver" sockets-client.txt
-  [ "$CLUSTER" = minikube ] || sleep 2 # for the rest of the filtered log to arrive
   kill "${background[@]}" 2>/dev/null || true
   close_services
   wait 2>/dev/null || true
@@ -93,27 +90,21 @@ stop_all() {
 
 find_app_pods
 check_other_version_is_off
+# Without it, there would be no results
+check_prometheus || { echo "Prometheus doesn't answer" >&2; exit 1; }
 mkdir -p "$out"
 save_settings > "$out/meta.txt"
 
 trap stop_all EXIT
-prepare_push_logs
+since=$(date -u +%FT%TZ)
 open_service "$(namespace_of "$version")" "$driver" 8080
 url=$service_url
 for i in "${!app_pods[@]}"; do
   start_sampler "${app_pods[$i]}" "sockets-app-$i.txt"
-  start_push_log "$version" "${app_pods[$i]}" > "$out/pushes-$i.txt" 2>> "$out/stderr.txt" &
-  background+=($!); log_readers+=($!)
 done
 start_sampler deployment/wsgw sockets-gateway.txt
 start_sampler "deployment/$driver" sockets-client.txt
 sleep 4
-for i in "${!app_pods[@]}"; do
-  kill -0 "${log_readers[$i]}" 2> /dev/null && continue
-  echo "can't read the log of ${app_pods[$i]}:" >&2
-  cat "$out/stderr.txt" >&2
-  exit 1
-done
 
 for i in $(seq "$runs"); do
   start=$(date +%s.%N)
@@ -126,7 +117,8 @@ done
 
 kube "$version" get pods -o wide > "$out/pods-after.txt"
 stop_all
-open_prometheus || true # without it, the summary shows "?"
+save_errors "$version" "$since" "$out"
+open_prometheus
 python3 "$here/summary.py" --save "$out" | tee "$out/summary.txt"
 close_services
 echo "recorded in $out"
