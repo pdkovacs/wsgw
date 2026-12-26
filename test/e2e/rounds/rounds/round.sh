@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# One round of e2e load-test runs, of this gateway or the Go one (pdkovacs/wsgw). Records each pod's sockets, CPU time and
-# memory, while they go. When the messages were delivered comes from the driver's metrics, through Prometheus. Works with any number of app instances.
+# One round of e2e load-test runs, of the Go version (this repo) or the Java one (pdkovacs/wsgw-jakarta), with any number of
+# app instances. Records each pod's sockets, CPU time and memory, while they go. When the messages were delivered comes from the
+# driver's metrics, through Prometheus.
 #
 #   round.sh <go|java> <label> <user-count> [runs]
 #   e.g. round.sh go http2-256 256
@@ -74,7 +75,7 @@ start_run() {
 }
 
 background=()
-stop_all() {
+stop_recording() {
   trap - EXIT
   local i
   for i in "${!app_pods[@]}"; do
@@ -95,7 +96,7 @@ check_prometheus || { echo "Prometheus doesn't answer" >&2; exit 1; }
 mkdir -p "$out"
 save_settings > "$out/meta.txt"
 
-trap stop_all EXIT
+trap stop_recording EXIT
 since=$(date -u +%FT%TZ)
 open_service "$(namespace_of "$version")" "$driver" 8080
 url=$service_url
@@ -116,7 +117,7 @@ for i in $(seq "$runs"); do
 done
 
 kube "$version" get pods -o wide > "$out/pods-after.txt"
-stop_all
+stop_recording
 save_errors "$version" "$since" "$out"
 open_prometheus
 python3 "$here/summary.py" --save "$out" | tee "$out/summary.txt"

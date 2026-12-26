@@ -6,6 +6,8 @@ kind: Kustomization
 namespace: monitoring
 resources:
   - monitoring.yaml
+# Each file becomes a config map with one entry, named after the file. The config map's name gets a hash of the content, here and
+# in monitoring.yaml. So after a change, the pods are replaced and don't go on with the old configuration.
 configMapGenerator:
   - name: alloy-config
     files: [config.alloy]

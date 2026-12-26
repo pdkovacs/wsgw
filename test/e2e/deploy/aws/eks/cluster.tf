@@ -3,7 +3,8 @@ resource "aws_eks_cluster" "this" {
   role_arn = local.cluster_role_arn
   version  = "1.36"
 
-  # The add-ons below instead, so that Terraform knows about them
+  # EKS would install kube-proxy, CoreDNS and the network plugin by itself, as copies that Terraform doesn't know about. The
+  # add-ons below are the same three, but EKS picks versions that fit the cluster's, and the order is certain.
   bootstrap_self_managed_addons = false
 
   access_config {
@@ -24,21 +25,31 @@ resource "aws_eks_cluster" "this" {
   }
 }
 
-# The nodes don't get ready without these two
+# None of the add-ons is part of the control plane, which AWS runs: they all run on the nodes.
+#
+# The nodes don't get ready without these two, which run on each of them:
+#   vpc-cni      the network plugin: gives the pods addresses from the VPC's subnets, so there is no overlay network
+#   kube-proxy   routes the services' addresses to pods
 resource "aws_eks_addon" "before_nodes" {
   for_each     = toset(["vpc-cni", "kube-proxy"])
   cluster_name = aws_eks_cluster.this.name
   addon_name   = each.key
 }
 
-# Runs on the monitoring node, the only one without a taint
+# Resolves the services' names. Its pods need a node to run on, so it comes after the nodes. That's the monitoring node, the
+# only one without a taint.
 resource "aws_eks_addon" "coredns" {
   cluster_name = aws_eks_cluster.this.name
   addon_name   = "coredns"
   depends_on   = [aws_eks_node_group.this]
 }
 
-# Gives pods the AWS role that is associated with their service account
+# Gives pods the AWS role that is associated with their service account. This is only the agent: without an association, a pod
+# gets nothing.
+#
+# There are no keys to store: EKS mounts a short-lived token into the pod and sets AWS_CONTAINER_CREDENTIALS_FULL_URI, the
+# agent's address on the node. The AWS CLI sends the token there, and gets temporary credentials for the role. The agent has
+# them from AWS's EKS Auth service, which checks the token.
 resource "aws_eks_addon" "pod_identity" {
   cluster_name = aws_eks_cluster.this.name
   addon_name   = "eks-pod-identity-agent"

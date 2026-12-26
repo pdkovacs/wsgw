@@ -1,4 +1,4 @@
-# For the rounds on EKS: a pod on every node, for measuring the network between them. It does nothing until
+# For the rounds on EKS: a pod on every node, for measuring the network latency between them. It does nothing until
 # zone-latency.sh uses it. The small CPU request makes it give way when the node is busy.
 apiVersion: v1
 kind: Namespace
@@ -8,18 +8,20 @@ metadata:
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: node-tools
+  name: node-probe
   namespace: wsgw-rounds
 spec:
   selector:
     matchLabels:
-      app: node-tools
+      app: node-probe
   template:
     metadata:
       labels:
-        app: node-tools
+        app: node-probe
     spec:
       terminationGracePeriodSeconds: 1
+      # Every taint, because neither a key nor an effect is given: otherwise, only the monitoring node would get a pod. A node
+      # doesn't have to have a taint for this.
       tolerations:
         - operator: Exists
       containers:

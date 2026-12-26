@@ -18,6 +18,8 @@ read -ra go_runs <<< "${GO_RUNS:-4}"
 read -ra java_runs <<< "${JAVA_RUNS:-7 4}"
 
 save_scales
+# They are only in this script's memory: if it can't restore them, they can be looked up here
+echo "scales to restore at the end:"; echo "$saved_scales"
 trap 'trap - EXIT; set +e; restore_scales' EXIT
 switch_off go; switch_off java
 

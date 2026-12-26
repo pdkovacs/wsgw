@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Measures the network's round trip between the EKS cluster's nodes, within a zone and between zones. Run it while no round is
-# running.
+# running. It ends by itself: 50 pings to each of the five other nodes take about 13 s.
 #
 #   zone-latency.sh
 #
@@ -8,10 +8,10 @@
 set -euo pipefail
 export CLUSTER=eks
 source "$(dirname "$0")/cluster.sh"
-deploy_node_tools
+deploy_node_probe
 
 # pod, IP address, node group and zone of each node
-mapfile -t pods < <($tools get pods -l app=node-tools -o jsonpath='{range .items[*]}{.metadata.name} {.status.podIP} {.spec.nodeName}{"\n"}{end}' |
+mapfile -t pods < <($tools get pods -l app=node-probe -o jsonpath='{range .items[*]}{.metadata.name} {.status.podIP} {.spec.nodeName}{"\n"}{end}' |
   while read -r pod ip node; do
     echo "$pod $ip $(kubectl --context "$context" get node "$node" < /dev/null \
       -o jsonpath='{.metadata.labels.wsgw-e2e/role}/{.metadata.labels.topology\.kubernetes\.io/zone}')"

@@ -11,10 +11,12 @@ spec:
       labels:
         app: rounds
     spec:
+      # Has its rights in the cluster from rights.yaml, and its AWS role from the association in ../../deploy/aws/eks/cluster.tf
       serviceAccountName: rounds
       restartPolicy: Never
       # If the timer stops the nodes: enough for uploading what there is
       terminationGracePeriodSeconds: 120
+      # The only node without a taint, so this needs no toleration. Away from the nodes that are measured
       nodeSelector:
         wsgw-e2e/role: monitoring
       containers:

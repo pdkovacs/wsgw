@@ -75,7 +75,9 @@ spec:
             - --config.file=/etc/prometheus/prometheus.yml
             - --storage.tsdb.path=/prometheus
             - --web.enable-remote-write-receiver
-            - --web.enable-admin-api # the Job with the rounds saves a snapshot of the data at the end
+            # Off by default, because it can also delete data, and there is no login. The Job with the rounds needs it to save a
+            # consistent snapshot at the end. Only pods can reach it here, and the data is gone with the cluster anyway.
+            - --web.enable-admin-api
             - --enable-feature=exemplar-storage
             - --enable-feature=native-histograms
           ports:

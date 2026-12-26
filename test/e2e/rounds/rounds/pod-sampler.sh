@@ -1,5 +1,7 @@
-# Runs inside a pod, with the seconds between the samples as its argument. First line: "pid <this process>", for stopping it.
-# Then one line per sample:
+# Runs inside a pod, with the seconds between the samples as its argument, until it is killed.
+#
+# Its first line of output is "pid <its process id>": round.sh needs it to stop this script in the pod, because ending
+# `kubectl exec` doesn't. Then comes one line per sample:
 #   1 time, 2 sockets in TIME_WAIT, 3 connections opened, 4 failed connection attempts,
 #   5 listen-queue overflows, 6 retried connection attempts,
 #   7 CPU time the container has used (µs), 8 its memory without the page cache (bytes),

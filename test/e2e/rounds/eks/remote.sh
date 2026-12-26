@@ -51,7 +51,7 @@ start() {
   registry=$(registry)
   run=$(date +%m%d-%H%M)-$label
 
-  deploy_node_tools
+  deploy_node_probe
   $tools delete job rounds --ignore-not-found > /dev/null
   for name in VERSIONS BLOCKS USERS APPS GAP GO_RUNS JAVA_RUNS SAMPLE_INTERVAL KEEP_NODES; do
     [ -z "${!name:-}" ] || settings+=("--from-literal=$name=${!name}")
@@ -86,6 +86,7 @@ wait_until_uploaded() {
 log() { $tools logs -f job/rounds; }
 # Deleting it makes it upload what there is. "foreground" waits for that
 cancel() { $tools delete job rounds --cascade=foreground --timeout=150s; }
+# Only what is new or has changed. It never deletes: a recording deleted here comes back, as long as it is in S3
 fetch() {
   mkdir -p "$rounds_dir/eks"
   aws s3 sync --only-show-errors "$results" "$rounds_dir/eks"

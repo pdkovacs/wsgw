@@ -1,5 +1,7 @@
 # Public subnets only. The nodes need the internet for pulling images, and with public addresses they need no NAT gateway
 # for that. Nothing can connect to them from outside: the cluster's security group only lets in traffic from itself.
+# A production cluster would rather have private subnets with a NAT gateway. That wouldn't change the results, because the
+# measured traffic never leaves the VPC. None of the services has a public address: see ../k8s/common.
 
 resource "aws_vpc" "this" {
   cidr_block           = "10.42.0.0/16"
@@ -9,7 +11,7 @@ resource "aws_vpc" "this" {
 }
 
 resource "aws_subnet" "public" {
-  for_each = { a = 0, b = 1, c = 2 }
+  for_each = { a = 0, b = 1, c = 2 } # three zones, as in production. EKS needs at least two
 
   vpc_id                  = aws_vpc.this.id
   availability_zone       = "${local.region}${each.key}"

@@ -124,10 +124,10 @@ start_test_run() {
 
 # --- A pod on each node of the EKS cluster, for measuring the network between them
 tools="kubectl --context $context -n wsgw-rounds"
-deploy_node_tools() {
+deploy_node_probe() {
   # The Job may not deploy it. remote.sh has done it already.
-  in_cluster || $tools apply -f "$here/../eks/node-tools.yaml" > /dev/null
-  $tools rollout status daemonset/node-tools --timeout=180s | tail -1
+  in_cluster || $tools apply -f "$here/../eks/node-probe.yaml" > /dev/null
+  $tools rollout status daemonset/node-probe --timeout=180s | tail -1
 }
 
 # save_errors <version> <since> <directory>: the errors that the gateway, the app and the driver have logged

@@ -12,9 +12,11 @@ export CLUSTER=eks ROUNDS_DIR=/rounds
 source ./cluster.sh
 exec > >(tee -a "$ROUNDS_DIR/log.txt") 2>&1
 
+# Only what is new or has changed. The other direction is `remote.sh fetch`
 upload() { aws s3 sync --only-show-errors "$ROUNDS_DIR" "$RESULTS/$RUN"; }
 
-# Everything it measured, not just what the summaries need
+# Everything it measured, not just what the summaries need, which the rounds have saved themselves. A snapshot, because copying
+# the directory while Prometheus writes to it could be inconsistent, and the newest data is only in memory and its log.
 save_prometheus() {
   local name
   open_prometheus || return
@@ -50,16 +52,22 @@ echo "$(date '+%F %T %Z') run $RUN"
 upload || { echo "Can't upload to $RESULTS, so there's no point in starting"; exit 1; }
 touch /tmp/uploaded
 
+# So that a failing node costs about a minute of recordings
 while sleep 60; do upload || echo "$(date +%T) upload failed, trying again in a minute"; done &
 background+=($!)
 
 (
   set -e
-  ./zone-latency.sh | tee "$ROUNDS_DIR/zone-latency.txt"
+  # Once, before the rounds, while the network is quiet: about 13 s, after up to 3 minutes of waiting for the pods. The limit is
+  # for a connection that hangs: without it, the nodes would go on for nothing until the timer stops them.
+  timeout 300 ./zone-latency.sh | tee "$ROUNDS_DIR/zone-latency.txt"
+  # The rounds. Returns when the last one is over
   exec ./compare.sh "$LABEL"
 ) &
 background+=($!)
 wait $!
+# compare.sh's, or that of zone-latency.sh if it failed. 0 only means that the scripts got to the end: runs that failed or lost
+# messages are in the summaries.
 result=$?
 [ "$result" = 0 ] && echo "$(date +%T) all rounds are done" || echo "$(date +%T) FAILED with exit code $result, see above"
 kill "${background[0]}"

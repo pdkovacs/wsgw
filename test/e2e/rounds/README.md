@@ -95,7 +95,7 @@ exactly what the image contains.
 |---|---|
 | `remote.sh` | Starts, follows and cancels the Job, and fetches the results. The tasks `eks-rounds*` use it |
 
-`job.yaml`, `rights.yaml` and `node-tools.yaml` are what it deploys.
+`job.yaml`, `rights.yaml` and `node-probe.yaml` are what it deploys.
 
 **`minikube/`: looking inside**, on minikube only.
 

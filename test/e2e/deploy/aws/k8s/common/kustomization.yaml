@@ -1,5 +1,11 @@
 # What both versions, Go and Java, change on EKS. Shared, so that both run in the same places with the same resources: this
 # repo's ../go uses it, and so does e2e/deploy/eks in wsgw-jakarta.
+#
+# A Component has no manifests of its own. It only patches those of the overlay that lists it under "components", and each
+# patch says in "target" which ones.
+#
+# nodeSelector sends a pod to its node, and the toleration lets it in despite the node's taint. The nodes' side of both is in
+# ../../eks/nodes.tf. A toleration is compared with the taint's key, value and effect, never with the pod's name.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 

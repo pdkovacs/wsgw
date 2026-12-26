@@ -1,5 +1,6 @@
 # What the Job with the rounds may do in the cluster: read and scale the two versions, and run commands in their pods.
-# What it may do in AWS is in ../../deploy/aws/eks-admin/roles.tf.
+# The cluster's API server checks these. What the Job may do in AWS is separate, in ../../deploy/aws/eks-admin/roles.tf, and AWS
+# checks that. The service account has both.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

@@ -1,8 +1,11 @@
-# The Go version on EKS. ../deploy.sh fills in ECR_REGISTRY and GIT_COMMIT.
+# The Go version on EKS: an overlay, which changes the manifests for minikube without copying or editing them. To see the
+# result, without deploying anything: kubectl kustomize test/e2e/deploy/aws/k8s/go
+# ../deploy.sh fills in ECR_REGISTRY and GIT_COMMIT.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: wsgw-e2e
 
+# Directories, because Kustomize doesn't load single files from outside its own. Each has a kustomization.yaml for this.
 resources:
   - ../../../../../../deploy/k8s
   - ../../../k8s/app

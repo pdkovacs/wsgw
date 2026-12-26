@@ -22,11 +22,15 @@ terraform {
 
 provider "aws" {
   region = local.region
+  # On everything that Terraform creates itself. What EKS creates doesn't get it: the nodes have it from their launch template
+  # (nodes.tf), and the Auto Scaling groups can be found by EKS's own tag, eks:cluster-name.
   default_tags { tags = local.tags }
 }
 
 data "aws_caller_identity" "current" {}
 
+# From the environment, as TF_VAR_api_allowed_cidr. It has no default, so that running terraform by hand asks for it instead of
+# using a wrong one.
 variable "api_allowed_cidr" {
   description = "The addresses that may reach the cluster's API: eks.sh sets your own"
   type        = string

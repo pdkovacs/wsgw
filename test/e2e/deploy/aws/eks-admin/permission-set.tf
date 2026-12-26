@@ -1,5 +1,13 @@
 # The restricted profile. Whatever it creates in EC2 has to have our tag, and it can only change or delete what has it.
 
+# How the tag is checked, by two different condition keys:
+#   aws:RequestTag/Project    the tags sent along with the call: for creating, when the resource doesn't exist yet
+#   aws:ResourceTag/Project   the tags of an existing resource: for changing, deleting or building on it
+# Terraform sends the tag with every create call, because of default_tags in the provider's configuration.
+#
+# The statements have no "effect", because it is "Allow" by default in aws_iam_policy_document. What no statement allows is
+# denied by IAM.
+
 locals {
   ec2     = "arn:aws:ec2:${local.region}:${local.account}"
   eks     = "arn:aws:eks:${local.region}:${local.account}"
@@ -89,6 +97,8 @@ data "aws_iam_policy_document" "tester" {
   }
 
   # --- IAM: no writes
+  # EKS checks with the caller's permissions that the roles exist and what is attached to them: the cluster's and the nodes',
+  # and its own service-linked ones. This comes from the documentation, only a real eks-up will show whether it is all needed.
   statement {
     sid     = "ReadRoles"
     actions = ["iam:GetRole", "iam:ListAttachedRolePolicies"]
@@ -98,6 +108,9 @@ data "aws_iam_policy_document" "tester" {
       "arn:aws:iam::${local.account}:role/aws-service-role/*",
     ]
   }
+  # Assigning a role to something is a permission of its own. Without this check, whoever may create a cluster or start an
+  # instance could give it any role of the account, and act with rights that they don't have themselves. Who may then use the
+  # role is up to its trust policy, in roles.tf.
   statement {
     sid       = "PassRoles"
     actions   = ["iam:PassRole"]
@@ -159,7 +172,8 @@ data "aws_iam_policy_document" "tester" {
       values   = [local.project]
     }
   }
-  # The new resource needs the tag. The VPC it goes into has to have it already, see ChangeOurs
+  # AWS checks every resource that a call involves. For CreateSubnet, these are the new subnet, which needs the tag in the
+  # request (here), and the VPC it goes into, which has to have it already (ChangeOurs). That's why it is in both.
   statement {
     sid = "CreateTagged"
     actions = [
@@ -180,7 +194,8 @@ data "aws_iam_policy_document" "tester" {
       values   = [local.project]
     }
   }
-  # Only while creating something: tagging existing resources would make them ours
+  # Tagging needs this permission even as a part of a create call. Only there, though: whoever can tag anything could put our
+  # tag on somebody else's VPC, and then delete it.
   statement {
     sid       = "TagNew"
     actions   = ["ec2:CreateTags"]
@@ -230,7 +245,9 @@ data "aws_iam_policy_document" "tester" {
       values   = [local.project]
     }
   }
-  # The cluster's network plugin creates these, without our tag. One left behind blocks deleting the VPC
+  # The cluster's network plugin (Amazon VPC CNI) gives each pod an address of the VPC. When a node needs more of them, it
+  # creates another network interface, with the node's role and its own tag instead of ours. They normally disappear with the
+  # node, but one left behind blocks deleting its subnet and the VPC.
   statement {
     sid       = "DeleteLeftoverInterfaces"
     actions   = ["ec2:DeleteNetworkInterface"]
@@ -241,7 +258,9 @@ data "aws_iam_policy_document" "tester" {
       values   = [local.cluster_name]
     }
   }
-  # EKS starts the nodes with its own role, but refuses a launch template whose user couldn't start them
+  # EKS starts the nodes with its own role, but refuses a launch template whose user couldn't start them. This doesn't require
+  # our tag, because it isn't certain that EKS's check includes it. So the profile could start an instance without the tag, and
+  # then couldn't terminate it. Worth trying to require it once eks-up has worked.
   statement {
     sid       = "RunNodes"
     actions   = ["ec2:RunInstances"]

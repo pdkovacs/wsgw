@@ -23,7 +23,7 @@ own_address() {
   echo "$ip/32"
 }
 
-# The Auto Scaling groups behind the node groups
+# The Auto Scaling groups behind the node groups. EKS creates them, so they have its tag instead of ours
 scaling_groups() {
   aws autoscaling describe-auto-scaling-groups --output text \
     --query "AutoScalingGroups[?Tags[?Key=='eks:cluster-name' && Value=='$cluster']].[AutoScalingGroupName]"
@@ -75,6 +75,7 @@ remove_context() {
 
 up() {
   local result=0
+  # Terraform's variable api_allowed_cidr. In a line of its own: with "export NAME=$(...)", a failure would go unnoticed
   TF_VAR_api_allowed_cidr=$(own_address)
   export TF_VAR_api_allowed_cidr
   terraform init -input=false

@@ -1,5 +1,9 @@
 # The roles that the cluster, its nodes and the Job with the rounds run with. They are created here, so that the restricted
 # profile needs no permission to write IAM: it can only assign these three to the cluster, its nodes and its pods.
+#
+# Each role has two kinds of policy:
+#   assume_role_policy (the trust policy)   who may use the role. Checked when a session with it is requested
+#   the attached or inline policies         what that session may do. Checked on every call
 
 resource "aws_iam_role" "cluster" {
   name = "wsgw-e2e-eks-cluster"
@@ -41,14 +45,21 @@ resource "aws_iam_role_policy_attachment" "node" {
 }
 
 # The Job that runs the rounds in the cluster. Only pods with its service account get this role, through EKS Pod Identity.
+#
+# By default, a pod has no identity in AWS, only its service account in Kubernetes. The association in ../eks/cluster.tf
+# connects the two. The Job's rights in the cluster are separate from this: see test/e2e/rounds/eks/rights.yaml.
 resource "aws_iam_role" "rounds" {
   name = "wsgw-e2e-eks-rounds"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
-      Effect    = "Allow"
+      Effect = "Allow"
+      # Pod Identity always attaches tags to the session that say which pod it is for. Without TagSession, AWS would deny
+      # the whole request.
       Action    = ["sts:AssumeRole", "sts:TagSession"]
       Principal = { Service = "pods.eks.amazonaws.com" }
+      # Those tags, as sent with the request for the session. EKS sets them, not the pod, so they can be trusted. The
+      # principal is the same for every cluster: without this, a pod elsewhere in the account could get the role, too.
       Condition = {
         StringEquals = {
           "aws:RequestTag/eks-cluster-name"           = local.cluster_name
