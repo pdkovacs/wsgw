@@ -68,10 +68,12 @@ stop_sampler() {
   [ -z "$pid" ] || kube "$version" exec "$1" -- sh -c "kill $pid" 2>/dev/null || true
 }
 
+# Returns when the run is over, which only the driver knows: all messages have arrived, or the timeout has passed. Java's
+# driver needs wait=true for this, Go's always waits and ignores it.
 start_run() {
   [ -z "${DRY:-}" ] || { echo "dry 000"; return; }
   curl -s -m 600 -w ' %{http_code}' -u user1:crixcrax1 \
-    -X POST "$url/run?user-count=$users&timeout=5m" | tr -d '\n' || echo "curl failed"
+    -X POST "$url/run?user-count=$users&timeout=5m&wait=true" | tr -d '\n' || echo "curl failed"
 }
 
 background=()
