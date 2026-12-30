@@ -99,6 +99,9 @@ tasks:
       # Each instance would track only the connections it was told about, and push to no one else
       - sh: '[ "{{.CONNECTION_TRACKING}}" != in-memory ] || [ "{{.E2EAPP_SCALE}}" -le 1 ]'
         msg: "CONNECTION_TRACKING=in-memory works with one app instance only: set E2EAPP_SCALE=1, or use valkey, dynamodb or postgres"
+      # It tells the app where to send its pushes
+      - sh: kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} get configmap wsgw-cluster-mode
+        msg: "Deploy wsgw to {{.NAMESPACE}} first: task k8s NAMESPACE={{.NAMESPACE}}"
     cmds:
       - task: userdb
       - task: traces

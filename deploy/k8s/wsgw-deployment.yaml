@@ -5,9 +5,14 @@ metadata:
   labels:
     app: wsgw
 spec:
-  replicas: 1
+  # No replicas: `task k8s-impl:gateway` sets them, from GATEWAY_INSTANCES (default 1).
+  # An instance is replaced only after the old one is on its way out, so there are never more than there should be. With a
+  # single one, a second wouldn't know its connections, and answer the pushes to them with 410.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app: wsgw
@@ -20,6 +25,12 @@ spec:
         - name: wsgw
           image: wsgw
           imagePullPolicy: Never
+          # Until wsgw answers, it gets neither clients nor pushes
+          readinessProbe:
+            httpGet:
+              path: /app-info
+              port: 8080
+            periodSeconds: 2
           env:
             - name: LOG_LEVEL
               value: debug
@@ -29,6 +40,13 @@ spec:
                 configMapKeyRef:
                   name: wsgw-logging
                   key: LOG_IN_BACKGROUND
+                  optional: true
+            # Set by CLUSTER_MODE in the task that deploys this. Empty, or without the config map: a single instance
+            - name: WSGW_VALKEY_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: wsgw-cluster-mode
+                  key: VALKEY_URL
                   optional: true
             - name: WSGW_INSTANCE_IPADDRESS
               valueFrom:

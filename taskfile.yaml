@@ -76,7 +76,7 @@ tasks:
   k8s:
     cmds:
       - task: image
-      - task: k8s-impl:single
+      - task: k8s-impl:gateway
   image-all:
     cmds:
       - task: image
@@ -91,10 +91,6 @@ tasks:
     cmds:
       - task: image-all
       - task: k8s-all
-  k8s-clustered:
-    cmds:
-      - task: image
-      - task: k8s:clustered
   cluster:
     cmds:
       - task: image

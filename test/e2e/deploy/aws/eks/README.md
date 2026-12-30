@@ -52,6 +52,8 @@ Then `task e2e:eks-rounds -- <label>` in this repo runs the load tests, without 
 - **`eks-down` leaves the images.** They cost a few cents a month. `task e2e:eks-repos-down` deletes them.
 - **The versions take turns.** They run on the same nodes, which have room for one of them. `eks-deploy` switches its version
   off, so run `eks-on` after it.
+- **Several instances of wsgw**: `CLUSTER_MODE=on GATEWAY_INSTANCES=3 task e2e:eks-on`, for Go only. The one gateway node has
+  room for one instance, so more of them don't start yet.
 - **What differs from minikube** is in `../k8s/common` for both versions: the nodes, the CPU requests, no public services, and
   more memory for the driver. The rest is in `../k8s/go` and in `e2e/deploy/eks` of `wsgw-jakarta`.
 - **To reach a service**, e.g. Prometheus:

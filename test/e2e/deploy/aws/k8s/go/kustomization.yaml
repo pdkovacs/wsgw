@@ -18,8 +18,43 @@ images:
   - { name: bitkit/wsgw-e2e-app-go, newName: ECR_REGISTRY/wsgw-e2e/go/app, newTag: GIT_COMMIT }
   - { name: bitkit/wsgw-e2e-driver, newName: ECR_REGISTRY/wsgw-e2e/go/driver, newTag: GIT_COMMIT }
 
+patches:
+  # Instead of the Recreate of ../common, which stops all instances at once. The nodes still never need room for one more
+  - target: { kind: Deployment, name: wsgw }
+    patch: |
+      - op: replace
+        path: /spec/strategy
+        value: { type: RollingUpdate, rollingUpdate: { maxSurge: 0, maxUnavailable: 1 } }
+  # In front of the wsgw instances in cluster mode. In the same places as the app's Envoy, and switched off like the rest: see
+  # `deploy.sh on`
+  - target: { kind: Deployment, name: wsgw-proxy }
+    patch: |
+      - { op: add, path: /spec/replicas, value: 0 }
+  - target: { kind: Deployment, name: wsgw-proxy }
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: { name: wsgw-proxy }
+      spec:
+        template:
+          spec:
+            nodeSelector: { wsgw-e2e/role: app }
+            tolerations: [{ key: wsgw-e2e/role, value: app, effect: NoSchedule }]
+            topologySpreadConstraints:
+              - topologyKey: topology.kubernetes.io/zone
+                maxSkew: 1
+                whenUnsatisfiable: DoNotSchedule
+                labelSelector: { matchLabels: { app: wsgw-proxy } }
+            containers:
+              - name: envoy
+                resources: { requests: { cpu: 500m } }
+
 # On minikube, the tasks create these from their parameters
 configMapGenerator:
+  # `deploy.sh on` changes it, and has to know its name
+  - name: wsgw-cluster-mode
+    literals: [VALKEY_URL=, PUSH_HOST=wsgw]
+    options: { disableNameSuffixHash: true }
   - name: wsgw-traces
     literals: [OTEL_TRACES_SAMPLER=always_off]
   - name: wsgw-logging
