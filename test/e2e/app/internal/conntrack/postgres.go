@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	pgConntrackTable = "wsgw_conntrack"
+	pgConntrackTable  = "wsgw_conntrack"
 	pgCreateSchemaSQL = `
 CREATE TABLE IF NOT EXISTS wsgw_conntrack (
     user_id       TEXT NOT NULL,
