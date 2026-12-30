@@ -87,7 +87,7 @@ func (h *APIHandler) messageHandler() func(g *gin.Context) {
 		status := http.StatusNoContent
 		var errs error
 
-		status, errs = h.pushMessage(ctx, &messageIn)
+		status, errs = h.pushMessage(ctx, messageIn)
 
 		if errs == nil {
 			g.Status(status)
@@ -132,7 +132,6 @@ func (h *APIHandler) pushInBulk() func(g *gin.Context) {
 		h.metrics.messageRequestCounter.Add(requestCtx, int64(len(allMessages)), metric.WithAttributes(attribute.String("runId", allMessages[0].TestRunId)))
 
 		var errs error
-		var pushErrs error
 
 		logger.Debug().Int("msgCount", len(allMessages)).Msg("sending messages")
 		for _, messageIn := range allMessages {
@@ -140,7 +139,10 @@ func (h *APIHandler) pushInBulk() func(g *gin.Context) {
 			if len(messageIn.TraceData) > 0 {
 				msgCtx = monitoring.ExtractTraceData(msgCtx, messageIn.TraceData)
 			}
-			status, pushErrs = h.pushMessage(msgCtx, &messageIn)
+			pushStatus, pushErrs := h.pushMessage(msgCtx, messageIn)
+			if pushStatus != http.StatusNoContent {
+				status = pushStatus
+			}
 			errs = errors.Join(errs, pushErrs)
 		}
 
@@ -153,7 +155,7 @@ func (h *APIHandler) pushInBulk() func(g *gin.Context) {
 	}
 }
 
-func (h *APIHandler) pushMessage(ctx context.Context, messageIn *dto.E2EMessage) (int, error) {
+func (h *APIHandler) pushMessage(ctx context.Context, messageIn dto.E2EMessage) (int, error) {
 	logger := zerolog.Ctx(ctx).With().Str("testRunId", messageIn.TestRunId).Logger()
 
 	//////////////////////////////////////////////////////////////////////
@@ -166,8 +168,10 @@ func (h *APIHandler) pushMessage(ctx context.Context, messageIn *dto.E2EMessage)
 	wgWorkUnits := sync.WaitGroup{}
 	wgWorkUnits.Add(len(messageIn.Recipients))
 
+	// The workers' results together
 	status := http.StatusNoContent
 	var errs error
+	var resultMux sync.Mutex
 
 	worker := func(id int) {
 		workerLogger := logger.With().Str("worker", fmt.Sprintf("messageHandlerWorker-%d", id)).Logger()
@@ -187,18 +191,20 @@ func (h *APIHandler) pushMessage(ctx context.Context, messageIn *dto.E2EMessage)
 				}
 				workerLogger.Debug().Msg("working")
 
+				// A copy, because the other workers are sending the same message
+				message := messageIn
 				// We don't want this metainfo to be a potentially huge payload, since we don't think push-messages
 				// should have huge payloads.
-				messageIn.Recipients = []string{userId}
+				message.Recipients = []string{userId}
 
 				// Skip error logging, callees did it with enough detail already
-				pushStatus, pushErrors := h.pushMessageToUserDevices(workerCtx, messageIn, userId)
+				pushStatus, pushErrors := h.pushMessageToUserDevices(workerCtx, message, userId)
+				resultMux.Lock()
 				if pushStatus != http.StatusNoContent {
 					status = pushStatus
 				}
-				if pushErrors != nil {
-					errs = errors.Join(errs, pushErrors)
-				}
+				errs = errors.Join(errs, pushErrors)
+				resultMux.Unlock()
 				wgWorkUnits.Done()
 			case <-workerCtx.Done():
 				workerLogger.Debug().Msg("ctx done")
@@ -231,7 +237,7 @@ func (h *APIHandler) pushMessage(ctx context.Context, messageIn *dto.E2EMessage)
 	return status, errs
 }
 
-func (h *APIHandler) pushMessageToUserDevices(ctx context.Context, message *dto.E2EMessage, userId string) (int, error) {
+func (h *APIHandler) pushMessageToUserDevices(ctx context.Context, message dto.E2EMessage, userId string) (int, error) {
 	logger := zerolog.Ctx(ctx).With().Str("userId", userId).Logger()
 
 	status := http.StatusNoContent
