@@ -4,5 +4,9 @@ kind: Kustomization
 resources:
   - wsgw-deployment.yaml
   - wsgw-service.yaml
+  - wsgw-proxy.yaml
   - valkey-deployment.yaml
   - valkey-service.yaml
+configMapGenerator:
+  - name: wsgw-proxy-config
+    files: [envoy.yaml=wsgw-envoy.yaml]

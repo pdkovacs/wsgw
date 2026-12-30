@@ -11,6 +11,10 @@ vars:
   TRACES: '{{.TRACES | default "off"}}'
   # on | off. Off: wsgw and the test app write each log line directly, which makes a load test slower
   LOG_IN_BACKGROUND: '{{.LOG_IN_BACKGROUND | default "on"}}'
+  # on | off. On: the wsgw instances find each other through Valkey, and Envoy spreads the backend's pushes over them
+  CLUSTER_MODE: '{{.CLUSTER_MODE | default "off"}}'
+  # The number of wsgw instances. More than one needs CLUSTER_MODE=on
+  GATEWAY_INSTANCES: '{{.GATEWAY_INSTANCES | default "1"}}'
 
 tasks:
   traces:
@@ -31,23 +35,58 @@ tasks:
       - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} create configmap wsgw-logging
           --from-literal=LOG_IN_BACKGROUND={{.LOG_IN_BACKGROUND}}
           --dry-run=client -o yaml | kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f -
-  single:
+  cluster-mode:
+    desc: Make the pods started after this run in cluster mode or not (CLUSTER_MODE=on|off)
+    preconditions:
+      - sh: '[ "{{.CLUSTER_MODE}}" = on ] || [ "{{.CLUSTER_MODE}}" = off ]'
+        msg: "CLUSTER_MODE has to be on or off"
+    cmds:
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} create configmap wsgw-cluster-mode
+          --from-literal=VALKEY_URL={{if eq .CLUSTER_MODE "on"}}redis://valkey:6379{{end}}
+          --from-literal=PUSH_HOST={{if eq .CLUSTER_MODE "on"}}wsgw-proxy{{else}}wsgw{{end}}
+          --dry-run=client -o yaml | kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f -
+  valkey:
+    cmds:
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f valkey-deployment.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f valkey-service.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} wait --for=condition=available --timeout=120s deployment/valkey
+  gateway:
+    desc: Deploy wsgw, with GATEWAY_INSTANCES instances (1). More than one needs CLUSTER_MODE=on
+    preconditions:
+      # Without cluster mode, an instance would answer 410 to the pushes for the others' connections
+      - sh: '[ "{{.CLUSTER_MODE}}" = on ] || [ "{{.GATEWAY_INSTANCES}}" -le 1 ]'
+        msg: "More than one wsgw instance needs CLUSTER_MODE=on"
     cmds:
       - task: traces
       - task: log-mode
+      - task: cluster-mode
+      # First, because wsgw doesn't start in cluster mode without it
+      - task: valkey
+        if: '[ "{{.CLUSTER_MODE}}" = on ]'
       - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f wsgw-deployment.yaml
       - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f wsgw-service.yaml
-      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} rollout restart deployment wsgw
-  clustered:
+      # The manifest leaves replicas out, so that applying it doesn't reset the count
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} scale deployment/wsgw --replicas={{.GATEWAY_INSTANCES}}
+      # The tag is the same on every build: restart so the pods pick up the new image
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} rollout restart deployment/wsgw
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} rollout status deployment/wsgw --timeout=180s
+      - task: proxy
+  proxy:
+    desc: (Re)deploy Envoy, which balances the pushes over the wsgw instances. Without cluster mode, it is switched off
     cmds:
-      - task: single
-      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f valkey-deployment.yaml
-      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f valkey-service.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} create configmap wsgw-proxy-config
+          --from-file=envoy.yaml=wsgw-envoy.yaml
+          --dry-run=client -o yaml | kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f -
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f wsgw-proxy.yaml
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} scale deployment/wsgw-proxy --replicas={{if eq .CLUSTER_MODE "on"}}1{{else}}0{{end}}
+      # Envoy reads its config only at start: restart so a change to it takes effect
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} rollout restart deployment/wsgw-proxy
+      - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} rollout status deployment/wsgw-proxy --timeout=120s
   postgres:
     cmds:
       - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f postgres-deployment.yaml
       - kubectl --context {{.KUBE_CONTEXT}} -n {{.NAMESPACE}} apply -f postgres-service.yaml
   clustered-postgres:
     cmds:
-      - task: single
+      - task: gateway
       - task: postgres

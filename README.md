@@ -221,7 +221,7 @@ A LogQL example for the [`test/e2e/`](test/e2e/) harness:
 
 ## Deployment
 
-Reference Kubernetes manifests live in [`deploy/k8s/`](deploy/k8s/). The `image` and `k8s` tasks in [`taskfile.yaml`](taskfile.yaml) build the container image and apply the manifests against a local cluster (minikube friendly).
+Reference Kubernetes manifests live in [`deploy/k8s/`](deploy/k8s/). The `image` and `k8s` tasks in [`taskfile.yaml`](taskfile.yaml) build the container image and apply the manifests against a local cluster (minikube friendly). `CLUSTER_MODE=on GATEWAY_INSTANCES=3` deploys [several instances](#running-several-instances), with Envoy in front of them for the backend's pushes.
 
 ### Stopping the gateway
 

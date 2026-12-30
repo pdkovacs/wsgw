@@ -24,6 +24,8 @@ minikube or, with `CLUSTER=eks`, on the [EKS cluster](../deploy/aws/eks/README.m
    task e2e:k8s:gateway && task e2e:k8s:app APP_INSTANCES=1 && task e2e:k8s:driver
    ```
 
+   Go has to be deployed without cluster mode, which is the default: the scripts don't know it yet.
+
 2. `rounds/compare.sh <label>`: the versions take turns, in two blocks of 128 and 256 users, about 50 minutes in all. It puts the
    scales back at the end, and prints the averages.
 

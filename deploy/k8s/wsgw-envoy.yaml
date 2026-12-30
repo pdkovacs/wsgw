@@ -1,0 +1,93 @@
+# Envoy in front of the wsgw instances: it balances the backend's pushes per request, where a Kubernetes Service only balances
+# per TCP connection, and the backend keeps its connections open. Deployed by `task k8s-impl:gateway`, which puts this file
+# into the wsgw-proxy-config config map.
+#
+# It is meant to stay out of the way, so that wsgw's own answers reach the backend: no route or stream timeout (the
+# backend's own apply), circuit breakers far above any load test, no retries and no outlier detection. If it can't reach an
+# instance, it answers 503 itself, without the Retry-After that wsgw's own 503 has.
+admin:
+  # Only inside the pod: `kubectl -n wsgw-e2e port-forward deployment/wsgw-proxy 9901`, then e.g.
+  # `curl -s localhost:9901/clusters | grep rq_total` for the requests each instance got
+  address:
+    socket_address: { address: 127.0.0.1, port_value: 9901 }
+
+static_resources:
+  listeners:
+    - name: wsgw
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 8080 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: wsgw
+                codec_type: HTTP1
+                stream_idle_timeout: 0s
+                # Only the responses Envoy made itself (any response flag set, e.g. UF, UO, UT), not every request
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    filter:
+                      response_flag_filter: {}
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        json_format:
+                          time: "%START_TIME%"
+                          method: "%REQ(:METHOD)%"
+                          path: "%REQ(:PATH)%"
+                          status: "%RESPONSE_CODE%"
+                          response_flags: "%RESPONSE_FLAGS%"
+                          details: "%RESPONSE_CODE_DETAILS%"
+                          upstream_host: "%UPSTREAM_HOST%"
+                          duration_ms: "%DURATION%"
+                route_config:
+                  name: wsgw
+                  virtual_hosts:
+                    - name: wsgw
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route:
+                            cluster: wsgw
+                            # Envoy's default is 15s: off, so that wsgw's and the backend's own timeouts decide
+                            timeout: 0s
+                http_filters:
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+
+  clusters:
+    - name: wsgw
+      # The headless service's name resolves to every ready instance's IP, and each becomes a host to balance over
+      # (all_addresses_in_single_endpoint stays false: what type STRICT_DNS used to do)
+      cluster_type:
+        name: envoy.clusters.dns
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.clusters.dns.v3.DnsCluster
+          dns_lookup_family: V4_ONLY
+          # Often, so that a rollout's old pods drop out quickly
+          dns_refresh_rate: 1s
+      lb_policy: ROUND_ROBIN
+      # Shorter than the 90s after which wsgw closes an idle connection. Envoy's default is 1h: it would send some
+      # requests on a connection wsgw is just closing, and answer 503, as it doesn't retry.
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          common_http_protocol_options:
+            idle_timeout: 60s
+          explicit_http_config:
+            http_protocol_options: {}
+      # Envoy's defaults are 1024 each, about what the load tests reach. Envoy would then answer 503 itself.
+      circuit_breakers:
+        thresholds:
+          - max_connections: 100000
+            max_pending_requests: 100000
+            max_requests: 100000
+      load_assignment:
+        cluster_name: wsgw
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: wsgw-pods, port_value: 8080 }
