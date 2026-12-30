@@ -27,16 +27,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y valkey-server
           valkey-server --version
-      - name: Check formatting
-        run: |
-          unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then
-            echo "Not formatted with gofmt:"
-            echo "$unformatted"
-            exit 1
-          fi
-      - name: Vet
-        run: go vet ./...
-      # The same as "task test-all", without -v
-      - name: Test
-        run: go test -race -parallel 1 -timeout 600s ./internal/... ./pkgs/... ./test/...
+      - name: Install Task
+        run: go install github.com/go-task/task/v3/cmd/task@v3.55.0
+      - name: Check
+        run: task check

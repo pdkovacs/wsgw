@@ -28,6 +28,18 @@ tasks:
     dotenv: [".test-env"]
     cmds:
       - go test -v -race -parallel 1 -timeout 600s ./internal/... ./pkgs/... ./test/...
+  # What the GitHub workflow and the local CI (scripts/ci) run
+  check:
+    cmds:
+      - |
+        unformatted=$(gofmt -l .)
+        if [ -n "$unformatted" ]; then
+          echo "Not formatted with gofmt:"
+          echo "$unformatted"
+          exit 1
+        fi
+      - go vet ./...
+      - task: test-all
   test-single:
     dotenv: [".test-env"]
     cmds:

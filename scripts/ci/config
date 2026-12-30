@@ -1,0 +1,14 @@
+# Sourced by request.sh and run.sh.
+
+# Git pathspecs. A commit, merge or rebase that changes none of these doesn't trigger a run.
+WATCH_PATHS=('*.go' go.mod go.sum '*taskfile.yaml' test/e2e/app/web/dist)
+
+# Names of the worktrees whose commits and merges never trigger a run: those for looking at other people's code, which
+# mustn't be started in the background, without anybody having asked for it.
+SKIP_WORKTREES=(foreign-prs)
+
+# A run fails without these. Without valkey-server, some tests would be skipped, and the run would still pass.
+REQUIRED_TOOLS=(go task valkey-server)
+
+# Not wsgw-ci: that belongs to the local CI of wsgw-jakarta.
+CI_HOME="${WSGW_GO_CI_HOME:-/tmp/wsgw-go-ci}"
