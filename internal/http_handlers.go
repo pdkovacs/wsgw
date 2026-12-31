@@ -101,7 +101,12 @@ func connectHandler(
 
 		// In the registry before the app learns of the id, so that a push for it waits for the WebSocket instead of
 		// finding nothing.
-		conn, stoppingErr := ws.register(createConnectionId(requestContext))
+		connId := createConnectionId(requestContext)
+		if clusterSupport != nil {
+			connId = withRunId(clusterSupport.myRunId, connId)
+		}
+		zerolog.Ctx(requestContext).Debug().Str(contract.ConnectionIDKey, string(connId)).Msg("connectionId created")
+		conn, stoppingErr := ws.register(connId)
 		if stoppingErr != nil {
 			admitted()
 			zerolog.Ctx(requestContext).Info().Err(stoppingErr).Msg("refused a connect")
