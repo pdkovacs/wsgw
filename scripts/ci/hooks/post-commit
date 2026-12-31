@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# During a rebase, this runs for each replayed commit. post-rewrite requests a run when the rebase is done.
+if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then
+  exit 0
+fi
+exec "$(dirname "$0")/../request.sh" post-commit 'HEAD@{1}'

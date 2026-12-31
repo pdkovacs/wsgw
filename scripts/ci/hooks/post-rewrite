@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# It also runs for an amend, which post-commit has already taken care of.
+[ "$1" = rebase ] || exit 0
+exec "$(dirname "$0")/../request.sh" post-rewrite ORIG_HEAD

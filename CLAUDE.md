@@ -13,6 +13,7 @@ This project uses [Task](https://taskfile.dev/) (`task` CLI) for automation:
 ```bash
 task build        # Build the Linux amd64 executable
 task test-all     # Run all tests: go test -v -race -parallel 1 -timeout 600s ./internal/... ./pkgs/... ./test/...
+task check        # What CI runs: gofmt, go vet, and test-all
 task test-single  # Run a single suite (default: TestMessagesTestSuite)
 task clean        # Clear test cache
 task watch        # Watch and rebuild on file changes (requires fswatch)
@@ -30,6 +31,18 @@ go test -v -parallel 1 -timeout 600s ./internal/ -run '^TestMessagesTestSuite$' 
 ```
 
 Tests require a `.test-env` file for environment configuration (see taskfile.yaml for details).
+
+## CI
+
+Both of these run `task check`:
+
+- **GitHub Actions** (`.github/workflows/ci.yaml`): on pull requests, and on pushes to `main`.
+- **Local CI** (`scripts/ci`): in the background, after a commit, merge or rebase that changes the code (`WATCH_PATHS` in `scripts/ci/config`).
+  - `scripts/ci/install.sh` installs it for all worktrees. It copies the scripts to the shared git directory, so run it again after changing them.
+  - `scripts/ci/status.sh` lists the runs, `scripts/ci/status.sh log` shows the latest log. They are kept in `/tmp/wsgw-go-ci`, until the next reboot.
+  - It tests the commit, in a worktree of its own: uncommitted changes aren't covered. A quick series of commits gets one run, for the last one.
+  - `scripts/ci/run.sh HEAD` tests a commit again, in the foreground.
+  - Worktrees in `SKIP_WORKTREES` (`foreign-prs`) don't trigger runs, because other people's code shouldn't be started unasked.
 
 ## Architecture
 
