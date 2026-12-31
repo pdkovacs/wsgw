@@ -32,6 +32,14 @@ time curl -i -u 'user1:crixcrax1' -X POST 'http://wsgw-e2e-driver.internal/run?t
 
 `user-count` is the number of users (and messages) to run with; see `doc/DONE.md` for timings with larger values.
 
+By default, the driver sends one burst of messages, and the run is over when they have arrived. With `duration`, it sends every user a message in each `interval` (500 ms by default) for that long, and connects clients again that lose their connection:
+
+```
+curl -u 'user1:crixcrax1' -X POST 'http://wsgw-e2e-driver.internal/run?user-count=48&duration=30s&interval=500ms'
+```
+
+The answer comes at the end: a JSON report of what became of each connection and of each message. This is for testing failures, see below, not for measuring the performance: it isn't in the metrics.
+
 ## App instances
 
 `task e2e:k8s-impl:app` deploys 3 instances of the test app, with Envoy in front of them. Set another number of instances with `E2EAPP_SCALE`:
@@ -70,6 +78,7 @@ task k8s-all NAMESPACE=wsgw-e2e CLUSTER_MODE=on GATEWAY_INSTANCES=3
   ```
   With N instances, about (N-1)/N of the pushes are forwarded: `wsgw_cluster_forwards_total` in Prometheus.
 * The [rounds](rounds/README.md) don't know cluster mode yet.
+* To see what happens when an instance or Valkey fails: [Testing failures](rounds/README.md#testing-failures).
 
 ## Traces
 

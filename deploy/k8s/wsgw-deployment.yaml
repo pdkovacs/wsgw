@@ -58,6 +58,9 @@ spec:
               value: "$(WSGW_INSTANCE_IPADDRESS):8080"
             - name: WSGW_INSTANCE_PROTOCOL
               value: "http"
+            # The clients get their connection id in the answer to their connect: the e2e driver reports it
+            - name: WSGW_ACK_NEW_CONN_WITH_CONN_ID
+              value: "true"
             - name: WSGW_SERVER_PORT
               value: "8080"
             - name: WSGW_APP_BASE_URL

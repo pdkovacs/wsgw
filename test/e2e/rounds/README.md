@@ -74,6 +74,37 @@ What is different on EKS:
 - **The gateway, the app and the driver log at `info` level**, as in production, and at `debug` level on minikube.
 - **Watch the timer** that stops the nodes: `task e2e:eks-extend` restarts it.
 
+## Testing failures
+
+[minikube/failure.sh](minikube/failure.sh) makes something fail while messages are being sent to all clients, and checks what the
+clients and the app notice of it. It needs several wsgw instances in cluster mode, and the app's connection tracking outside of
+Valkey: otherwise, the app would forget all its connections when Valkey restarts. In this repo:
+
+```
+task image-all && task e2e:k8s-impl:postgres NAMESPACE=wsgw-e2e
+task k8s-all NAMESPACE=wsgw-e2e CLUSTER_MODE=on GATEWAY_INSTANCES=3 E2EDRV_SCALE=1 CONNECTION_TRACKING=postgres \
+  CONNECTION_TRACKING_URL='postgres://wsgw@postgres:5432/wsgw-e2e-app?sslmode=disable'
+test/e2e/rounds/minikube/failure.sh stop lost rollout crash valkey
+```
+
+Each scenario takes about a minute:
+
+| Scenario | What happens | What is expected, besides the below |
+|---|---|---|
+| `stop` | A wsgw pod is deleted: wsgw stops gracefully | The app is notified of the end of each connection |
+| `lost` | A wsgw pod is lost without a graceful stop, as when its node dies | No notifications. Pushes to the lost connections get `502` until the sweeper has removed their entries, then `410` |
+| `rollout` | All wsgw instances are replaced, one after the other | As for `stop` |
+| `crash` | Only wsgw's container dies, as after running out of memory, and starts again at the same address | No notifications. `410` as soon as wsgw is back, without waiting for the sweeper |
+| `valkey` | The Valkey pod is deleted, and comes back empty: the worst case | All connections stay open, are registered again within seconds, and the app forgets none |
+
+In all of them, only the connections of the failed instances may end, their clients have to come back, and only messages to
+clients without a connection may get lost. `FAILED` marks what isn't so, and the script then exits with 1.
+
+`valkey` fails for now: the app forgets most of the connections, because wsgw answers `410` until it has registered them again
+(#38).
+
+The Java version may run at the same time: this isn't about performance.
+
 ## The scripts
 
 They are in three directories, by where they run:
@@ -103,12 +134,13 @@ exactly what the image contains.
 
 | Script | What it does |
 |---|---|
+| `failure.sh` | What the clients and the app notice when an instance or Valkey fails: see [Testing failures](#testing-failures) |
 | `cpu-by-container.sh` | Where the machine's CPU time goes in a run, monitoring included |
 | `profile-go.sh` | CPU, blocking and mutex profiles, and execution traces, of the Go gateway and app |
 | `with-go-patch.sh` | Runs any of the scripts with a patched Go version, without touching its repo |
 | `patches/go-async-logs.patch` | The Go version writes its logs from a background goroutine. For Go commit `26b10c0`; later versions do so themselves |
 
-`changed-go.sh` is a part of these. Each script's settings are in the comment at its top.
+`changed-go.sh` and `failure.py` are parts of these. Each script's settings are in the comment at its top.
 
 ## The columns of the summary
 

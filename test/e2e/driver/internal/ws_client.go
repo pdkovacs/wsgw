@@ -20,6 +20,10 @@ import (
 type wsClient struct {
 	wsgwUri        string
 	msgFromAppChan chan string
+	// httpClient opens the connections. Nil means http.DefaultClient.
+	httpClient *http.Client
+	// onEnd is called when a connection has ended, with the reason. Optional.
+	onEnd func(reason string)
 }
 
 func newWSClient(wsgwUri string) *wsClient {
@@ -42,6 +46,7 @@ func (cli *wsClient) connect(ctx context.Context, runId string, username string,
 
 	logger := zerolog.Ctx(connectCtx).With().Logger()
 	dialOptions := createDialOptions(monitoring.InjectIntoHeader(connectCtx, http.Header{}), createBasicAuthnHeader(username, password))
+	dialOptions.HTTPClient = cli.httpClient
 	conn, httpResponse, err := wsConnect(connectCtx, cli.wsgwUri, dialOptions)
 	if err != nil {
 		lgr := logger.Error().Err(err).Str("wsgwUri", cli.wsgwUri)
@@ -62,11 +67,18 @@ func (cli *wsClient) connect(ctx context.Context, runId string, username string,
 	go func() {
 		defer stopClosingAtRunEnd()
 		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "closing connection") }()
+		var endReason string
+		defer func() {
+			if cli.onEnd != nil {
+				cli.onEnd(endReason)
+			}
+		}()
 		readFromAppLogger := logger.With().Logger()
 		for {
 			readFromAppLogger.Debug().Msg("waiting for input on wsconn...")
 			msgType, msgFromApp, readErr := conn.Read(readCtx)
 			if readErr != nil {
+				endReason = readErr.Error()
 				var closeError websocket.CloseError
 				if errors.As(readErr, &closeError) && closeError.Code == websocket.StatusGoingAway {
 					readFromAppLogger.Info().Msg("the gateway closed the connection: it is stopping")

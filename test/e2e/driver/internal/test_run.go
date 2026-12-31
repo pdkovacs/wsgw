@@ -131,9 +131,8 @@ func (r *testRun) createConnectRunClients(ctx context.Context, conf config.Confi
 		r.dlvrTracker.pendingDeliveries[msg.id] = msg
 	}
 
-	sendMessageApiUrl := fmt.Sprintf("%s%s", conf.AppServiceUrl, "/api/messages-in-bulk")
 	testData := r.dlvrTracker.pendingDeliveries
-	r.sendTestData(ctx, testData, sendMessageApiUrl, conf.PasswordCredentials[0])
+	r.sendTestData(ctx, testData, bulkEndpoint(conf), conf.PasswordCredentials[0])
 	logger.Debug().Msg("test for all clients started")
 
 	r.dlvrTracker.watchDraining(r.notifyCompleted)
@@ -141,6 +140,11 @@ func (r *testRun) createConnectRunClients(ctx context.Context, conf config.Confi
 	r.clients = clients
 
 	return nil
+}
+
+// bulkEndpoint is where the app takes messages to send.
+func bulkEndpoint(conf config.Config) string {
+	return conf.AppServiceUrl + "/api/messages-in-bulk"
 }
 
 func (r *testRun) sendTestData(ctx context.Context, allMessages map[string]*message, endpoint string, epCredentials security.PasswordCredentials) error {
@@ -174,11 +178,14 @@ func (r *testRun) sendTestData(ctx context.Context, allMessages map[string]*mess
 	}
 
 	var errs error
+	var errsMux sync.Mutex
 
 	var wg sync.WaitGroup
 	for c := range slices.Chunk(messagesToSend, r.testDataChunkSize) {
 		wg.Go(func() {
-			if err := r.sendTestDataChunk(ctx, c, endpoint, epCredentials); err != nil {
+			if err := sendInBulk(ctx, r.httpClient, c, endpoint, epCredentials); err != nil {
+				errsMux.Lock()
+				defer errsMux.Unlock()
 				errs = errors.Join(errs, err)
 			}
 		})
@@ -189,9 +196,9 @@ func (r *testRun) sendTestData(ctx context.Context, allMessages map[string]*mess
 	return errs
 }
 
-func (r *testRun) sendTestDataChunk(ctx context.Context, chunkToSend []dto.E2EMessage, endpoint string, epCredentials security.PasswordCredentials) error {
+func sendInBulk(ctx context.Context, httpClient *http.Client, messages []dto.E2EMessage, endpoint string, epCredentials security.PasswordCredentials) error {
 	logger := zerolog.Ctx(ctx).With().Str("endpoint", endpoint).Logger()
-	message, marshalErr := json.Marshal(chunkToSend)
+	message, marshalErr := json.Marshal(messages)
 	if marshalErr != nil {
 		logger.Error().Err(marshalErr).Msg("failed to marshal message")
 	}
@@ -206,7 +213,7 @@ func (r *testRun) sendTestDataChunk(ctx context.Context, chunkToSend []dto.E2EMe
 
 	monitoring.InjectIntoHeader(ctx, req.Header)
 
-	response, sendReqErr := r.httpClient.Do(req)
+	response, sendReqErr := httpClient.Do(req)
 	if sendReqErr != nil {
 		logger.Error().Err(sendReqErr).Msgf("failed to send request: %#v", sendReqErr)
 		return sendReqErr
