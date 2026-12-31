@@ -35,6 +35,8 @@ type clusterMetrics struct {
 	registrationFailures metric.Int64Counter
 	reconcileDuration    metric.Float64Histogram
 	reconciled           metric.Int64Counter
+	instances            metric.Int64Gauge
+	refreshes            metric.Int64Counter
 }
 
 func newClusterMetrics() clusterMetrics {
@@ -60,6 +62,8 @@ func newClusterMetrics() clusterMetrics {
 		registrationFailures: monitoring.CreateCounter(config.OtelScope, "wsgw.cluster.registration_failures", "Failures to register or deregister a connection in Valkey, by operation"),
 		reconcileDuration:    reconcileDuration,
 		reconciled:           monitoring.CreateCounter(config.OtelScope, "wsgw.cluster.reconciled_connections", "Connections whose registration in Valkey was wrong, and has been corrected, by correction"),
+		instances:            monitoring.CreateGague(config.OtelScope, "wsgw.cluster.instances", "Instances of the cluster that this instance knows, itself included", "{instance}"),
+		refreshes:            monitoring.CreateCounter(config.OtelScope, "wsgw.cluster.refreshes", "Rounds of renewing this instance's record in Valkey and reading those of all instances, by outcome"),
 	}
 }
 
@@ -67,7 +71,7 @@ func (m *clusterMetrics) sweepFinished(ctx context.Context, start time.Time, err
 	m.sweepDuration.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(attribute.String("outcome", outcomeOf(err))))
 }
 
-// outcomeOf tells how a sweep or a round of reconcile ended.
+// outcomeOf tells how a sweep, a round of reconcile or a refresh of the instances ended.
 func outcomeOf(err error) string {
 	if err != nil {
 		return "error"
@@ -93,4 +97,10 @@ func (m *clusterMetrics) reconcileFinished(ctx context.Context, start time.Time,
 // "removed" if they were stale.
 func (m *clusterMetrics) countReconciled(ctx context.Context, correction string, connections int) {
 	m.reconciled.Add(ctx, int64(connections), metric.WithAttributes(attribute.String("correction", correction)))
+}
+
+// instancesRefreshed records how a refresh of the instances ended, and how many instances are known after it.
+func (m *clusterMetrics) instancesRefreshed(ctx context.Context, known int, err error) {
+	m.instances.Record(ctx, int64(known))
+	m.refreshes.Add(ctx, 1, metric.WithAttributes(attribute.String("outcome", outcomeOf(err))))
 }
