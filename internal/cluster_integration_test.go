@@ -114,7 +114,7 @@ func (s *clusterSupportTestSuite) TestConnectionIdTellsTheOwner() {
 		s.Require().NoError(err)
 		s.mockApp.On(mockapp.MockMethodDisconnected, client.connectionId)
 
-		runId, rest, _ := strings.Cut(string(client.connectionId), "-")
+		runId, rest, _ := strings.Cut(string(client.connectionId), wsgw.RunIdSeparator)
 		s.Equal(string(createdId), rest)
 		_, err = xid.FromString(runId)
 		s.NoError(err)
