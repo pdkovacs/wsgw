@@ -29,17 +29,19 @@ func TestInstanceIsForgottenOnceItsRecordHasBeenMissingForLongEnough(t *testing.
 	require.Equal(t, onlyRun1, known.addrs())
 }
 
-func TestInstanceIsNotForgottenIfItsRecordIsBackInTime(t *testing.T) {
+// Only the time since the record was last there counts, not an earlier time when it was missing.
+func TestMissingTimeIsCountedAnewOnceTheRecordHasBeenBack(t *testing.T) {
 	start := time.Now()
 	known := newKnownInstances(testForgetAfter)
 	all := map[string]string{"run1": "a:1"}
 	known.update(all, start)
+
 	known.update(nil, start)
 	known.update(all, start.Add(testForgetAfter-1))
-
-	known.update(nil, start.Add(testForgetAfter)) // missing again: counted from here
-
 	require.Equal(t, all, known.addrs())
+
+	known.update(nil, start.Add(testForgetAfter))
+	require.Equal(t, all, known.addrs(), "it has only just gone missing again")
 }
 
 // During an outage of Valkey, the records expire, and nobody can renew them. The time of the outage doesn't count.
@@ -117,7 +119,8 @@ func requireMembers(t *testing.T, store *miniredis.Miniredis, runIds ...string) 
 	require.ElementsMatch(t, runIds, members)
 }
 
-func TestInstancesStayKnownWhenValkeyFails(t *testing.T) {
+// Whichever command fails, the refresh reports it, and the copy stays as it is.
+func TestRefreshFailsIfAnyCommandFails(t *testing.T) {
 	for _, failing := range []string{"SET", "SADD", "SMEMBERS", "MGET"} {
 		t.Run(failing, func(t *testing.T) {
 			ctx := context.Background()

@@ -96,6 +96,7 @@ stop, it removes its record and its member when its connections have ended.
 - `registerConnection` and `deregisterConnection`, with two round trips to Valkey per connection, and up to 2 s of waiting in
   each connect while Valkey hangs
 - the sweeper and its turns, the reconciler, `myConns`
+- the old heartbeat, `wsgw:heartbeat:{ownerId}`: the record per instance takes its place
 - `WSGW_SWEEP_INTERVAL`, `WSGW_RECONCILE_INTERVAL`
 - the metrics `wsgw_cluster_reaped_*`, `_sweep_duration`, `_reconcile*`, `_registration_failures`, and the outcome `stale`
   of `wsgw_cluster_forwards_total`; their panels in the Grafana dashboard
@@ -173,7 +174,10 @@ Each can be a pull request. The first two change nothing for the app.
 1. The run id in the connection id.
 2. The records per instance, and the copy in memory, next to the current records.
 3. Forwarding by the copy, with the failure tests.
-4. Remove the records per connection, the sweeper, the reconciler, their settings and metrics. README, dashboard.
+4. Remove the records per connection, the sweeper, the reconciler, the old heartbeat, their settings and metrics. README,
+   dashboard. Then call the records per instance what they are, heartbeats, in the code and in Valkey:
+   `wsgw:heartbeat:{runId}` instead of `wsgw:instance:{runId}`.
+5. Move the cluster support to a package of its own: [#43](https://github.com/pdkovacs/wsgw/issues/43).
 
 ## Decided
 

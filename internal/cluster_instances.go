@@ -161,7 +161,9 @@ func (c *ClusterSupport) exchangeRecords(ctx context.Context) (map[string]string
 	}
 
 	if len(withoutRecord) > 0 {
-		// If one of them is alive after all, it is back in the set when it renews its record.
+		// One of them may be alive after all, and renew its record between our reading it and this command. It is then
+		// missing from the set until it renews its record again. That does no harm: the instances that know it keep it for
+		// longer than that.
 		if err := c.client.Do(ctx, c.client.B().Srem().Key(keyInstances).Member(withoutRecord...).Build()).Error(); err != nil {
 			// The records have been read all the same, and the next round tries again.
 			logger := zerolog.Ctx(ctx).With().Str("unit", "cluster.instances").Logger()
@@ -169,4 +171,13 @@ func (c *ClusterSupport) exchangeRecords(ctx context.Context) (map[string]string
 		}
 	}
 	return records, nil
+}
+
+// removeRecord removes the record of this instance, and its member of the set. It is best-effort: if it fails, the record
+// expires, and a peer removes the member. To be called when refreshLoop has ended, which would write them again.
+func (c *ClusterSupport) removeRecord(ctx context.Context) {
+	c.client.DoMulti(ctx,
+		c.client.B().Del().Key(keyInstance+c.myRunId).Build(),
+		c.client.B().Srem().Key(keyInstances).Member(c.myRunId).Build(),
+	)
 }

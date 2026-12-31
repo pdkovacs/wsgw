@@ -216,10 +216,8 @@ func (c *ClusterSupport) Stop(ctx context.Context) {
 	// TTL will clear the keys on its own, and a peer the member.
 	delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), valkeyTimeout)
 	defer cancel()
-	c.client.DoMulti(delCtx,
-		c.client.B().Del().Key(keyHeartbeat+c.myId, keyInstance+c.myRunId).Build(),
-		c.client.B().Srem().Key(keyInstances).Member(c.myRunId).Build(),
-	)
+	c.client.Do(delCtx, c.client.B().Del().Key(keyHeartbeat+c.myId).Build())
+	c.removeRecord(delCtx)
 
 	c.client.Close()
 }
