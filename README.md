@@ -239,6 +239,7 @@ On SIGTERM (or SIGINT, SIGHUP, SIGQUIT), wsgw takes no new connections, and clos
 
 - **`410` is final:** the backend should forget the connection. Sending the push again can't help. The client gets a new connection id when it connects again.
 - **`502` isn't:** the message wasn't confirmed, and may or may not have arrived. The backend should keep the connection, and may push again. If the connection is really gone, a later push gets `410`.
+- **If the backend couldn't connect to wsgw at all**, the message hasn't been delivered: pushing again can't make it arrive twice.
 
 A backend that has to know about lost connections without pushing to them, e.g. to show who is online, needs a mechanism of its own, such as an expiry that the client's messages renew.
 
@@ -250,6 +251,7 @@ With `WSGW_VALKEY_URL` set, several wsgw instances can serve one backend, and th
 - `502` can then also mean that the instance with the connection couldn't be reached. `500` can mean that Valkey couldn't.
 - Each instance renews a heartbeat in Valkey. When one dies, another notices within about 25 seconds (`WSGW_HEARTBEAT_TTL` + `WSGW_SWEEP_INTERVAL`), and removes the records of its connections. Until then, a call for one of them gets `502`, and from then on `410`. The backend isn't notified: see [Lost connections](#lost-connections).
 - Each instance checks its records in Valkey every 10 seconds (`WSGW_RECONCILE_INTERVAL`), and corrects them if necessary. If Valkey loses its data, a call through another instance can get `410` for a live connection until then.
+- A load balancer in front of the instances should try another one if it can't connect to the one it picked: an instance that has just stopped or died can still be on its list. It shouldn't do so after other errors, since the message may have arrived. `deploy/k8s/wsgw-envoy.yaml` shows this for Envoy.
 - Settings and limits apply per instance.
 
 To watch:
