@@ -162,17 +162,23 @@ func connectHandler(
 			g.Writer.Header().Set(contract.ConnectionIDHeaderKey, string(conn.id))
 		}
 
+		// Relays the client's frames to the app, once the connection is open, and then the end of the connection.
+		relay := relays.newRelay(conn.id, g.Request.Header)
+
 		wsConn, subsErr := websocket.Accept(g.Writer, g.Request, &websocket.AcceptOptions{
 			OriginPatterns: []string{loadBalancerAddress},
 		})
 		if subsErr != nil {
 			logger.Error().Err(subsErr).Msgf("failed to accept ws connection request")
 			_ = g.Error(subsErr)
+			// Remove the connection before notifying the app so a push gets 410 right away instead of waiting for it to open.
+			ws.remove(conn)
+			// The request hasn't been hijacked, so its context is canceled if the client goes away.
+			clientDisconnectCtx, clientDisconnectSpan := tracer.Start(context.WithoutCancel(requestContext), "new-ws-disconnect")
+			defer clientDisconnectSpan.End()
+			relay.finish(clientDisconnectCtx)
 			return
 		}
-
-		// Relays the client's frames to the app, once the connection is open, and then the end of the connection.
-		relay := relays.newRelay(conn.id, g.Request.Header)
 
 		var wsClosedError error
 		defer func() {
