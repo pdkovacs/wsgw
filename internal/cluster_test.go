@@ -459,3 +459,64 @@ func TestReconcileKeepsOnlyLiveConnectionsWhileOthersComeAndGo(t *testing.T) {
 
 	requireRegistered(t, cluster, store, staying...)
 }
+
+// newClusterWithValkeyURL returns the cluster support that WSGW_VALKEY_URL asks for, without its heartbeat and sweeper.
+func newClusterWithValkeyURL(t *testing.T, valkeyURL string) *ClusterSupport {
+	t.Helper()
+	cluster := NewClusterSupport(config.Config{
+		InstanceAddr:    "me:1",
+		ValkeyURL:       valkeyURL,
+		MaxIdleAppConns: 1,
+		Push:            testSettings,
+		Cluster:         config.DefaultClusterSettings,
+	})
+	if cluster != nil {
+		t.Cleanup(cluster.client.Close)
+	}
+	return cluster
+}
+
+// panicMessage returns what starting wsgw panicked with.
+func panicMessage(t *testing.T, start func()) (message string) {
+	t.Helper()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			message = fmt.Sprint(recovered)
+		}
+	}()
+	start()
+	return message
+}
+
+// wsgw uses only the host and port of WSGW_VALKEY_URL: the parts it would otherwise ignore are refused, so that nobody
+// ends up with a connection other than the one they asked for.
+func TestClusterSupportRefusesThePartsOfTheValkeyURLItIgnores(t *testing.T) {
+	for name, valkeyURL := range map[string]string{
+		"TLS":      "rediss://valkey:6379",
+		"user":     "redis://someone@valkey:6379",
+		"password": "redis://someone:s3cret@valkey:6379",
+		"database": "redis://valkey:6379/2",
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NotEmpty(t, panicMessage(t, func() { newClusterWithValkeyURL(t, valkeyURL) }), "expected a panic")
+		})
+	}
+}
+
+// The message says which part isn't supported, and never the password.
+func TestValkeyURLErrorNamesThePartAndNotThePassword(t *testing.T) {
+	message := panicMessage(t, func() { newClusterWithValkeyURL(t, "redis://someone:s3cret@valkey:6379") })
+
+	require.Contains(t, message, "password")
+	require.NotContains(t, message, "s3cret")
+}
+
+// The supported form, and the database number that is the default one, are accepted.
+func TestClusterSupportAcceptsTheSupportedValkeyURLs(t *testing.T) {
+	store := miniredis.RunT(t)
+	for _, database := range []string{"", "/", "/0"} {
+		t.Run(database, func(t *testing.T) {
+			require.NotNil(t, newClusterWithValkeyURL(t, "redis://"+store.Addr()+database))
+		})
+	}
+}
