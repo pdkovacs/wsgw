@@ -27,7 +27,7 @@ tasks:
   test-all:
     dotenv: [".test-env"]
     cmds:
-      - go test -v -parallel 1 -timeout 600s ./internal/... ./pkgs/... ./test/...
+      - go test -v -race -parallel 1 -timeout 600s ./internal/... ./pkgs/... ./test/...
   test-single:
     dotenv: [".test-env"]
     cmds:
