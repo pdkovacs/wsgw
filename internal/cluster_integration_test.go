@@ -99,6 +99,36 @@ func (s *clusterSupportTestSuite) TestRelayAMessageToApp() {
 	wg.Wait()
 }
 
+// TestConnectionIdTellsTheOwner: a connection's id starts with the run id of the instance that has it, the same that the
+// owner record in Valkey ends with.
+func (s *clusterSupportTestSuite) TestConnectionIdTellsTheOwner() {
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	defer cancel()
+	createdId := wsgw.CreateID(ctx)
+	s.connIdGenerator = func() contract.ConnectionID { return createdId }
+
+	runIds := map[string]struct{}{}
+	for _, addr := range s.instanceAddrs {
+		client := NewClient(addr, nil)
+		_, err := client.connect(ctx)
+		s.Require().NoError(err)
+		s.mockApp.On(mockapp.MockMethodDisconnected, client.connectionId)
+
+		runId, rest, _ := strings.Cut(string(client.connectionId), "-")
+		s.Equal(string(createdId), rest)
+		_, err = xid.FromString(runId)
+		s.NoError(err)
+		owner, err := s.valkey.Get(ownerKey(client))
+		s.NoError(err)
+		s.Equal(addr+"/"+runId, owner)
+		runIds[runId] = struct{}{}
+
+		_ = client.disconnect(ctx)
+		<-s.mockApp.OnDisconnect(client.connectionId)
+	}
+	s.Len(runIds, numClusterInstances, "each instance has a run id of its own")
+}
+
 // TestForwardAPush: this is the test that actually exercises cluster mode.
 // Each client connects to one instance (the owner) but the backend POSTs the message
 // to a *different* instance, forcing it to look up the owner in Valkey and forward it there.
@@ -163,13 +193,12 @@ func (s *clusterSupportTestSuite) TestOwnerKeyRemovedAfterDisconnect() {
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
 
-	connId := wsgw.CreateID(ctx)
-	s.nextConnId = connId
-	s.connIdGenerator = nil
+	s.connIdGenerator = func() contract.ConnectionID { return wsgw.CreateID(ctx) }
 
 	client := NewClient(s.instanceAddrs[0], nil)
 	_, err := client.connect(ctx)
 	s.NoError(err)
+	connId := client.connectionId
 
 	s.mockApp.On(mockapp.MockMethodDisconnected, connId)
 
@@ -319,8 +348,9 @@ func (s *clusterSupportTestSuite) TestPushViaPeerBeforeTheWebSocketIsAccepted() 
 	const ownerIdx, forwarderIdx = 0, 1
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
-	connId := wsgw.CreateID(ctx)
-	s.connIdGenerator = func() contract.ConnectionID { return connId }
+	createdId := wsgw.CreateID(ctx)
+	s.connIdGenerator = func() contract.ConnectionID { return createdId }
+	connId := s.wsGateways[ownerIdx].WithRunId(createdId)
 
 	pushed := make(chan error, 1)
 	s.mockApp.BeforeAccepting(connId, func() {

@@ -37,9 +37,9 @@ import (
 // register/deregister. The latter exists so that the sweeper can answer "what does this
 // dead owner own?" without scanning every connection record.
 //
-// ownerId is "host:port/startupId". "host:port" is the address peers use to reach the
+// ownerId is "host:port/runId". "host:port" is the address peers use to reach the
 // owner over HTTP: the full address (rather than just IP), so multiple instances can
-// coexist on one host (the integration tests do this). startupId is different each time
+// coexist on one host (the integration tests do this). runId is different each time
 // an instance starts. An instance that crashed and is back at the same address (on
 // Kubernetes: the container restarted, the pod kept its IP) is thus a new owner, and the
 // connections of its previous run are reaped like those of any other dead owner.
@@ -73,6 +73,8 @@ var errForwardFailed = errors.New("failed to forward to connection owner")
 // them down and clears this instance's heartbeat key.
 type ClusterSupport struct {
 	client valkey.Client
+	// myRunId identifies this run of this instance. It is part of myId, and of the ids of the connections.
+	myRunId string
 	// myId is the ownerId of this instance. See the key layout above.
 	myId       string
 	httpScheme string
@@ -144,9 +146,11 @@ func NewClusterSupport(conf config.Config) *ClusterSupport {
 		panic(fmt.Sprintf("failed to create the HTTP client for the other instances: %v", err))
 	}
 
+	myRunId := xid.New().String()
 	return &ClusterSupport{
 		client:     client,
-		myId:       newOwnerId(myAddr),
+		myRunId:    myRunId,
+		myId:       myAddr + "/" + myRunId,
 		httpScheme: scheme,
 		peerClient: peerClient,
 		// Not shorter than what a push can take at the owner. Otherwise, the app could be told that a push failed, which
@@ -157,10 +161,6 @@ func NewClusterSupport(conf config.Config) *ClusterSupport {
 		myConns:           make(map[contract.ConnectionID]struct{}),
 		stopLoops:         func() {},
 	}
-}
-
-func newOwnerId(addr string) string {
-	return addr + "/" + xid.New().String()
 }
 
 // addrOfOwner returns the address where the peers reach the owner.
