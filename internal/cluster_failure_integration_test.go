@@ -199,17 +199,17 @@ func (s *clusterFailureTestSuite) TestConnectionsOfACrashedInstanceAreReapedWhen
 	s.Zero(s.timesNotified(client))
 }
 
-func (s *clusterFailureTestSuite) TestConnectionIsReachableThroughItsOwnerOnlyUntilItCanBeRegistered() {
-	owner, peer := s.instanceAddrs[0], s.instanceAddrs[1]
+func (s *clusterFailureTestSuite) TestConnectionMadeWhileValkeyIsDownIsReachableThroughAllInstances() {
+	s.awaitAcquaintance()
 
 	s.valkey.Suspend()
-	client := s.connectTo(owner)
+	client := s.connectTo(s.instanceAddrs[0])
 
-	s.Equal(http.StatusNoContent, s.push(owner, client))
-	s.Equal(http.StatusInternalServerError, s.push(peer, client))
-
+	for _, addr := range s.instanceAddrs {
+		s.Equal(http.StatusNoContent, s.push(addr, client))
+	}
 	s.valkey.Resume()
-	s.eventually(func() bool { return s.push(peer, client) == http.StatusNoContent }, "the connection hasn't been registered")
+	s.eventually(func() bool { return s.valkey.Exists(ownerKey(client)) }, "the connection hasn't been registered")
 	s.Zero(s.timesNotified(client))
 }
 
@@ -229,21 +229,21 @@ func (s *clusterFailureTestSuite) TestEntriesAreRemovedLaterIfTheConnectionCanno
 	s.Equal(1, s.timesNotified(client), "the app isn't notified again")
 }
 
-func (s *clusterFailureTestSuite) TestForwardingFailsWhileTheOwnerCannotBeLookedUp() {
+func (s *clusterFailureTestSuite) TestForwardingGoesOnWhileValkeyIsDown() {
 	owner, peer := s.instanceAddrs[0], s.instanceAddrs[1]
 	client := s.connectTo(owner)
-	s.Require().Equal(http.StatusNoContent, s.push(peer, client))
+	s.awaitAcquaintance()
 	newForwards := s.countNew("wsgw.cluster.forwards", "path", "outcome")
 
 	s.valkey.Suspend()
 
-	s.Equal(http.StatusInternalServerError, s.push(peer, client))
-	s.Equal(http.StatusInternalServerError, s.postTo(s.ctx, "http://"+peer, contract.DisconnectPath, client.connectionId))
-	s.Equal(map[string]int64{"/message lookup_failed": 1, "/disconnect lookup_failed": 1}, newForwards())
-	s.Equal(http.StatusNoContent, s.push(owner, client), "the owner doesn't need Valkey")
+	s.Equal(http.StatusNoContent, s.push(peer, client))
+	s.Equal(http.StatusNoContent, s.postTo(s.ctx, "http://"+peer, contract.DisconnectPath, client.connectionId))
+	s.Equal(map[string]int64{"/message answered": 1, "/disconnect answered": 1}, newForwards())
 
+	s.eventually(func() bool { return s.timesNotified(client) == 1 }, "the connection hasn't been closed")
+	s.eventually(func() bool { return s.push(peer, client) == http.StatusGone }, "the owner still has the connection")
 	s.valkey.Resume()
-	s.eventually(func() bool { return s.push(peer, client) == http.StatusNoContent }, "forwarding hasn't recovered")
 }
 
 func (s *clusterFailureTestSuite) TestConnectionsAreRegisteredAgainAfterValkeyLostItsData() {
@@ -254,13 +254,82 @@ func (s *clusterFailureTestSuite) TestConnectionsAreRegisteredAgainAfterValkeyLo
 
 	s.valkey.FlushAll()
 
-	for i, client := range clients {
-		peer := s.instanceAddrs[s.pickPeer(i, 0)]
-		s.eventually(func() bool { return s.push(peer, client) == http.StatusNoContent }, "the connection hasn't been registered again")
+	for _, client := range clients {
+		s.eventually(func() bool { return s.valkey.Exists(ownerKey(client)) }, "the connection hasn't been registered again")
 	}
 	for _, client := range clients {
 		s.Zero(s.timesNotified(client), "no live instance is to be taken for dead")
 	}
+}
+
+// awaitAcquaintance waits until the instances know each other.
+func (s *clusterFailureTestSuite) awaitAcquaintance() {
+	for i := range s.wsGateways {
+		s.eventually(func() bool { return len(s.knownBy(i)) == numClusterInstances }, "an instance isn't known")
+	}
+}
+
+// requireDelivered pushes to the client through the instance for the duration. Each push has to be delivered.
+func (s *clusterFailureTestSuite) requireDelivered(addr string, client *Client, duration time.Duration) {
+	s.T().Helper()
+	for start := time.Now(); time.Since(start) < duration; time.Sleep(10 * time.Millisecond) {
+		s.Require().Equal(http.StatusNoContent, s.push(addr, client), "after %s", time.Since(start))
+		<-client.msgFromAppChan
+	}
+}
+
+func (s *clusterFailureTestSuite) TestPushesAreDeliveredWhenValkeyLosesItsData() {
+	client := s.connectTo(s.instanceAddrs[0])
+	s.awaitAcquaintance()
+
+	s.valkey.FlushAll()
+
+	s.requireDelivered(s.instanceAddrs[1], client, time.Second)
+}
+
+// During the outage, the records of both instances expire. Afterwards, the one that is called must not take the other one
+// for dead, before that has renewed its record.
+func (s *clusterFailureTestSuite) TestPushesAreDeliveredDuringAndAfterALongOutageOfValkey() {
+	owner := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
+	peer := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
+	client := s.connectTo(owner.addr) // the peer knows the owner, because it has started after it
+
+	s.valkey.Suspend()
+	s.requireDelivered(peer.addr, client, 3*mortalHeartbeatTTL)
+	s.valkey.Resume()
+	s.requireDelivered(peer.addr, client, 3*mortalHeartbeatTTL)
+}
+
+func (s *clusterFailureTestSuite) TestPushesToADeadInstanceFailUntilItsRecordExpires() {
+	dying := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
+	peer := s.instanceAddrs[0]
+	client := s.connectTo(dying.addr)
+	s.Require().Equal(http.StatusNoContent, s.push(peer, client))
+
+	dying.kill()
+
+	s.Equal(http.StatusBadGateway, s.push(peer, client))
+	s.eventually(func() bool {
+		status := s.push(peer, client)
+		s.Contains([]int{http.StatusBadGateway, http.StatusGone}, status)
+		return status == http.StatusGone
+	}, "the app hasn't been told that the connection is gone")
+	s.Equal(http.StatusGone, s.push(peer, client), "410 is final")
+}
+
+// The app needn't wait for the record of the crashed run to expire.
+func (s *clusterFailureTestSuite) TestConnectionsOfACrashedInstanceAreGoneAsSoonAsItIsBack() {
+	crashing := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
+	peer := s.instanceAddrs[0]
+	client := s.connectTo(crashing.addr)
+	s.Require().Equal(http.StatusNoContent, s.push(peer, client))
+
+	crashing.kill()
+	restarted := s.startMortalInstance(crashing.addr)
+
+	s.Equal(http.StatusGone, s.push(peer, client))
+	s.Equal(http.StatusGone, s.push(restarted.addr, client))
+	s.Equal(http.StatusNoContent, s.push(peer, s.connectTo(restarted.addr)), "the new run is reachable at once")
 }
 
 // knownBy returns the run ids of the instances that the i-th instance knows.
@@ -280,9 +349,7 @@ func (s *clusterFailureTestSuite) TestInstancesKnowEachOther() {
 }
 
 func (s *clusterFailureTestSuite) TestInstancesStayKnownWhenValkeyFailsOrLosesItsData() {
-	for i := range s.wsGateways {
-		s.eventually(func() bool { return len(s.knownBy(i)) == numClusterInstances }, "an instance isn't known")
-	}
+	s.awaitAcquaintance()
 	before := s.knownBy(0)
 	newRefreshes := s.countNew("wsgw.cluster.refreshes", "outcome")
 

@@ -118,8 +118,7 @@ func connectHandler(
 		defer ws.remove(conn)
 
 		if clusterSupport != nil {
-			// Before the app learns of the id, too: it may push through any instance. A failure is logged, and leaves the
-			// connection reachable through this instance only, until the cluster support makes up for it.
+			// A failure is logged, and has no other consequence: requests are forwarded without this registration.
 			_ = clusterSupport.registerConnection(requestContext, conn.id)
 			defer func() { _ = clusterSupport.deregisterConnection(requestContext, conn.id) }()
 		}
@@ -213,6 +212,15 @@ func connectHandler(
 		wsClosedError = ws.processMessages(requestContext, conn, relay) // we block here until Error or Done
 
 		logger.Debug().Err(wsClosedError).Msg("websocket message processing finished")
+	}
+}
+
+// tellInstance adds the run id of this instance to the answers in cluster mode. See instanceHeaderKey.
+func tellInstance(clusterSupport *ClusterSupport) gin.HandlerFunc {
+	return func(g *gin.Context) {
+		if clusterSupport != nil {
+			g.Header(instanceHeaderKey, clusterSupport.myRunId)
+		}
 	}
 }
 
@@ -329,8 +337,8 @@ func pushHandler(ws *wsConnections, maxPushBytes int, clusterSupport *ClusterSup
 func answerFromOwner(g *gin.Context, answer peerAnswer, err error) {
 	switch {
 	case errors.Is(err, errForwardFailed):
-		// The owner is registered, but unreachable. Only the sweeper may declare it dead: the app can try again, and gets
-		// 410 once the owner's heartbeat has expired, and its connections are reaped.
+		// The owner is unreachable, but may still be there: the app can try again, and gets 410 once the owner's record has
+		// expired.
 		g.AbortWithStatus(http.StatusBadGateway)
 	case err != nil:
 		g.AbortWithStatus(http.StatusInternalServerError)

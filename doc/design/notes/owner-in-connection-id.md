@@ -127,6 +127,9 @@ A live connection can still get `410`:
   ask it before that, as #19 suggests. Left out until it proves necessary: today, one TTL and a sweep are enough.
 - **Valkey has just come back without the owner's record, and the called instance doesn't have the owner in its copy.** Only
   possible until the owner's next heartbeat, at most 5 s.
+- **The owner can't be reached, just when its record is missing although it is alive**, because Valkey has lost its data, or
+  has just come back. The called instance then takes the owner for dead, even if it has it in its copy. This takes two
+  failures at once, and is only possible until the owner's next heartbeat, too.
 
 Also, `WSGW_INSTANCE_ADDR` has to be the instance's own address, not that of a service in front of several. That is
 so today, but a mistake would now give `410`s.

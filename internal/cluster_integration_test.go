@@ -131,7 +131,7 @@ func (s *clusterSupportTestSuite) TestConnectionIdTellsTheOwner() {
 
 // TestForwardAPush: this is the test that actually exercises cluster mode.
 // Each client connects to one instance (the owner) but the backend POSTs the message
-// to a *different* instance, forcing it to look up the owner in Valkey and forward it there.
+// to a *different* instance, forcing it to forward the message to the owner, which the connection id tells.
 func (s *clusterSupportTestSuite) TestForwardAPush() {
 	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 	defer cancel()

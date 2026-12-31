@@ -17,9 +17,8 @@ type forwardOutcome string
 const (
 	forwardAnswered          forwardOutcome = "answered"      // the owner answered, whatever its answer was
 	forwardConnectionGone    forwardOutcome = "gone"          // no instance has the connection
-	forwardEntryStale        forwardOutcome = "stale"         // as forwardConnectionGone, but this instance was still registered as the owner: cleaned up
-	forwardOwnerLookupFailed forwardOutcome = "lookup_failed" // Valkey didn't tell who the owner is
-	forwardOwnerUnreachable  forwardOutcome = "unreachable"   // the owner couldn't be reached, or didn't answer in time
+	forwardOwnerLookupFailed forwardOutcome = "lookup_failed" // this instance doesn't know the owner, and Valkey couldn't be asked
+	forwardOwnerUnreachable  forwardOutcome = "unreachable"   // the owner couldn't be reached, or didn't answer in time, or something else answered
 	forwardCanceled          forwardOutcome = "canceled"      // the app stopped waiting
 	forwardRequestInvalid    forwardOutcome = "error"         // the request to the owner couldn't be created
 )

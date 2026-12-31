@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"wsgw/internal/config"
 	"wsgw/internal/contract"
@@ -28,14 +29,14 @@ import (
 
 // Valkey key layout
 //
-//   wsgw:owner:{connId}          STRING ownerId            — fast lookup when forwarding
+//   wsgw:owner:{connId}          STRING ownerId            — which instance has the connection
 //   wsgw:connections:{ownerId}   SET    connId             — the owner's connections, used by the sweeper
 //   wsgw:heartbeat:{ownerId}     STRING ts (TTL)           — owner liveness
 //   wsgw:sweeper:turn            STRING ownerId (TTL)      — whose turn it is to sweep
 //   wsgw:instance:{runId}        STRING host:port (TTL)    — an instance's address, and its liveness
 //   wsgw:instances               SET    runId              — which instances to read
 //
-// The last two are to replace the others: see cluster_instances.go. Forwarding doesn't use them yet.
+// The last two are to replace the others: see cluster_instances.go. Forwarding already uses only them.
 //
 // The owner-string and the entry among the owner's connections are written together via MULTI/EXEC on
 // register/deregister. The latter exists so that the sweeper can answer "what does this
@@ -67,6 +68,10 @@ const (
 	// peerAnswerMargin is what the owner gets to answer a push, on top of the longest that the push may wait there.
 	peerAnswerMargin = 5 * time.Second
 )
+
+// instanceHeaderKey is the header that tells which run of which instance has answered a push or a disconnect request. The
+// instance that forwarded the request learns from it whether the owner has answered.
+const instanceHeaderKey = "X-WSGW-INSTANCE"
 
 var errOwnerNotFound = errors.New("connection owner not found")
 var errForwardFailed = errors.New("failed to forward to connection owner")
@@ -295,16 +300,17 @@ func (c *ClusterSupport) forwardDisconnect(ctx context.Context, connId contract.
 	return c.forward(ctx, contract.DisconnectPath, connId, "")
 }
 
-// forward POSTs body to the same endpoint of the instance that owns the connection. The owner's answer is the app's to
-// see, whatever it is: 429 and 503 are how the owner tells the app to slow down. The error is:
-//   - errOwnerNotFound, if Valkey has no owner mapping: the connection doesn't exist;
-//   - errForwardFailed, if the owner is registered, but can't be reached or doesn't answer. The Valkey entry is
-//     intentionally NOT mutated, since this instance can't tell transient unreachability from death;
-//   - another one, if the owner couldn't be looked up.
+// forward POSTs body to the same endpoint of the instance that owns the connection, which the connection id tells. The
+// owner's answer is the app's to see, whatever it is: 429 and 503 are how the owner tells the app to slow down. The error
+// is:
+//   - errOwnerNotFound, if the connection doesn't exist: no instance has made the id, or the run of the instance that
+//     made it is over;
+//   - errForwardFailed, if the owner can't be reached or doesn't answer, but may still be there;
+//   - another one, if this instance doesn't know the owner, and Valkey couldn't be asked.
 //
-// If the owner is this instance, the caller should have found the connection locally: the entry is stale. It is cleaned
-// up, and surfaces as errOwnerNotFound. So does the entry of a previous run at the address of this instance, but that is
-// left to the sweeper, which also notifies the app. That also keeps requests from being forwarded in circles.
+// The caller has looked for the connection locally. If it is one of this instance's own, it has therefore ended. The same
+// goes for the connections of a previous run at the address of this instance. That also keeps requests from being
+// forwarded in circles.
 func (c *ClusterSupport) forward(ctx context.Context, path string, connId contract.ConnectionID, body string) (peerAnswer, error) {
 	logger := zerolog.Ctx(ctx).With().Str("unit", "cluster").Str(contract.ConnectionIDKey, string(connId)).Logger()
 
@@ -318,8 +324,14 @@ func (c *ClusterSupport) forward(ctx context.Context, path string, connId contra
 		return failure
 	}
 
-	ownerId, err := c.lookUpOwner(ctx, connId)
-	if valkey.IsValkeyNil(err) {
+	runId, ok := runIdOf(connId)
+	if !ok || runId == c.myRunId {
+		outcome = forwardConnectionGone
+		return peerAnswer{}, errOwnerNotFound
+	}
+
+	ownerAddr, err := c.addrOf(ctx, runId)
+	if errors.Is(err, errOwnerNotFound) {
 		outcome = forwardConnectionGone
 		return peerAnswer{}, errOwnerNotFound
 	}
@@ -328,53 +340,76 @@ func (c *ClusterSupport) forward(ctx context.Context, path string, connId contra
 		logger.Error().Err(err).Msg("owner lookup failed")
 		return peerAnswer{}, fmt.Errorf("owner lookup: %w", err)
 	}
-
-	if ownerId == c.myId {
-		outcome = forwardEntryStale
-		logger.Warn().Msg("stale self-owned entry — cleaning up")
-		_ = c.deregisterConnection(ctx, connId)
-		return peerAnswer{}, errOwnerNotFound
-	}
-
-	ownerAddr := addrOfOwner(ownerId)
 	if ownerAddr == addrOfOwner(c.myId) {
 		outcome = forwardConnectionGone
-		logger.Info().Str("ownerId", ownerId).Msg("the connection belonged to a previous run of this instance")
+		logger.Info().Msg("the connection belonged to a previous run of this instance")
 		return peerAnswer{}, errOwnerNotFound
 	}
+	logger = logger.With().Str("ownerAddr", ownerAddr).Logger()
 
-	peerCtx, cancel := context.WithTimeout(ctx, c.peerAnswerTimeout)
-	defer cancel()
-	connectTimer := time.AfterFunc(peerConnectTimeout, cancel)
-	defer connectTimer.Stop()
-	peerCtx = httptrace.WithClientTrace(peerCtx, &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { connectTimer.Stop() },
-	})
-
-	peerUrl := fmt.Sprintf("%s://%s%s/%s", c.httpScheme, ownerAddr, path, connId)
-	req, err := http.NewRequestWithContext(peerCtx, http.MethodPost, peerUrl, strings.NewReader(body))
+	// The id comes from the app: only its run id has been checked.
+	peerUrl := fmt.Sprintf("%s://%s%s/%s", c.httpScheme, ownerAddr, path, url.PathEscape(string(connId)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, peerUrl, strings.NewReader(body))
 	if err != nil {
 		logger.Error().Err(err).Msg("failed to build the forwarded request")
 		return peerAnswer{}, fmt.Errorf("forwarded request build: %w", err)
 	}
-	monitoring.InjectIntoHeader(peerCtx, req.Header)
+	monitoring.InjectIntoHeader(ctx, req.Header)
 
-	resp, err := c.peerClient.Do(req)
+	resp, connected, err := c.sendToPeer(req)
 	if err != nil {
+		if !connected && ctx.Err() == nil && c.forgetIfGone(ctx, runId) {
+			outcome = forwardConnectionGone
+			logger.Info().Err(err).Msg("the instance that had the connection is gone")
+			return peerAnswer{}, errOwnerNotFound
+		}
 		outcome = failedWith(forwardOwnerUnreachable)
-		logger.Error().Err(err).Str("ownerId", ownerId).Msg("forwarding HTTP call failed")
+		logger.Error().Err(err).Bool("connected", connected).Msg("forwarding HTTP call failed")
 		return peerAnswer{}, errForwardFailed
+	}
+
+	switch answeredBy := resp.Header.Get(instanceHeaderKey); {
+	case answeredBy == runId:
+		outcome = forwardAnswered
+		return peerAnswer{status: resp.StatusCode, retryAfter: resp.Header.Get("Retry-After")}, nil
+	case isRunId(answeredBy):
+		outcome = forwardConnectionGone
+		logger.Info().Str("answeredBy", answeredBy).Msg("another run has the address of the instance that had the connection")
+		return peerAnswer{}, errOwnerNotFound
+	default:
+		outcome = forwardOwnerUnreachable
+		logger.Error().Int("status", resp.StatusCode).Msg("the answer to the forwarded request isn't from a wsgw instance")
+		return peerAnswer{}, errForwardFailed
+	}
+}
+
+// sendToPeer sends the request to another instance. The body of the answer has been read. If there is an error, connected
+// tells whether there was a connection to the peer: if so, the request may have arrived.
+func (c *ClusterSupport) sendToPeer(req *http.Request) (resp *http.Response, connected bool, err error) {
+	ctx, cancel := context.WithTimeout(req.Context(), c.peerAnswerTimeout)
+	defer cancel()
+	connectTimer := time.AfterFunc(peerConnectTimeout, cancel)
+	defer connectTimer.Stop()
+	// http.Client tries again with another connection if the peer has closed the one from the pool.
+	var hasConn atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) {
+			hasConn.Store(false)
+			connectTimer.Reset(peerConnectTimeout)
+		},
+		GotConn: func(httptrace.GotConnInfo) {
+			connectTimer.Stop()
+			hasConn.Store(true)
+		},
+	})
+
+	resp, err = c.peerClient.Do(req.WithContext(ctx))
+	if err != nil {
+		return nil, hasConn.Load(), err
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
-	outcome = forwardAnswered
-	return peerAnswer{status: resp.StatusCode, retryAfter: resp.Header.Get("Retry-After")}, nil
-}
-
-func (c *ClusterSupport) lookUpOwner(ctx context.Context, connId contract.ConnectionID) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, valkeyTimeout)
-	defer cancel()
-	return c.client.Do(ctx, c.client.B().Get().Key(keyOwner+string(connId)).Build()).ToString()
+	return resp, true, nil
 }
 
 func (c *ClusterSupport) heartbeatLoop(ctx context.Context) {
