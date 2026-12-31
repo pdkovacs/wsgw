@@ -3,6 +3,7 @@ package internal
 import (
 	"context"
 	"encoding/gob"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -124,6 +125,12 @@ func runTestHandler(conf config.Config) func(g *gin.Context) {
 			}
 		}
 
+		// With a duration, messages are sent for that long, and clients that lose their connection come back
+		if g.Request.URL.Query().Has("duration") {
+			runContinuously(g, runContext, conf, userCount)
+			return
+		}
+
 		testRunTimeout := 20 * time.Minute
 		testRunTimeoutStr := g.Request.URL.Query().Get("timeout")
 		if len(testRunTimeoutStr) > 0 {
@@ -189,4 +196,37 @@ func runTestHandler(conf config.Config) func(g *gin.Context) {
 		}
 		logger.Debug().Msg("about to cancel test run context...")
 	}
+}
+
+// runContinuously answers with the report of the run when it is over.
+func runContinuously(g *gin.Context, ctx context.Context, conf config.Config, userCount int) {
+	logger := zerolog.Ctx(ctx)
+
+	positiveDuration := func(name string, defaultValue string) (time.Duration, error) {
+		duration, err := time.ParseDuration(g.DefaultQuery(name, defaultValue))
+		if err == nil && duration <= 0 {
+			err = errors.New("it has to be positive")
+		}
+		if err != nil {
+			return 0, fmt.Errorf("query parameter '%s': %w", name, err)
+		}
+		return duration, nil
+	}
+	duration, durationErr := positiveDuration("duration", "")
+	interval, intervalErr := positiveDuration("interval", "500ms")
+	if err := errors.Join(durationErr, intervalErr); err != nil {
+		logger.Error().Err(err).Send()
+		_ = g.AbortWithError(http.StatusBadRequest, err)
+		return
+	}
+
+	run := newContinuousRun(conf, userCount, duration, interval)
+	runLogger := logger.With().Str("runId", run.report.RunId).Logger()
+	report, err := run.run(runLogger.WithContext(ctx))
+	if err != nil {
+		runLogger.Error().Err(err).Msg("the run failed")
+		_ = g.AbortWithError(http.StatusInternalServerError, err)
+		return
+	}
+	g.JSON(http.StatusOK, report)
 }

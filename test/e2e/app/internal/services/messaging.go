@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"wsgw/internal/contract"
 	"wsgw/pkgs/httppool"
@@ -19,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -38,11 +41,20 @@ func NewWsgwHttpClient(maxIdleConns int) (http.Client, error) {
 	return *client, nil
 }
 
+// pushCounter returns the function that counts a push by wsgw's status, or "error" if there was no answer.
+var pushCounter = sync.OnceValue(func() func(ctx context.Context, status string) {
+	counter := monitoring.CreateCounter(config.OtelScope, "e2e.app.pushes", "Pushes to wsgw, by the status of its answer")
+	return func(ctx context.Context, status string) {
+		counter.Add(ctx, 1, metric.WithAttributes(attribute.String("status", status)))
+	}
+})
+
 func PushMessage(ctx context.Context, httpClient http.Client, wsgwUrl string, userId string, message *dto.E2EMessage, wsConnIds []string, discardConnId func(connId string)) error {
 	logger0 := zerolog.Ctx(ctx).With().Str("wsgwUrl", wsgwUrl).Logger()
 	logger0.Debug().Str("recipient", userId).Any("msg", message).Int("targetConnectionCount", len(wsConnIds)).Msg("message to send...")
 
 	var err error
+	countPush := pushCounter()
 
 	tracer := otel.Tracer(config.OtelScope)
 	userCtx, userSpan := tracer.Start(
@@ -100,7 +112,8 @@ func PushMessage(ctx context.Context, httpClient http.Client, wsgwUrl string, us
 
 		response, sendReqErr := httpClient.Do(req)
 		if sendReqErr != nil {
-			logger.Error().Err(sendReqErr).Msg("failed to send request")
+			countPush(deviceCtx, "error")
+			logger.Error().Err(sendReqErr).Str("connId", connId).Str("status", "error").Msg("push failed")
 			err = errors.Join(err, sendReqErr)
 
 			deviceSpan.RecordError(fmt.Errorf("while sending request: %w", sendReqErr))
@@ -114,6 +127,7 @@ func PushMessage(ctx context.Context, httpClient http.Client, wsgwUrl string, us
 			response.Body.Close()
 		}()
 
+		countPush(deviceCtx, strconv.Itoa(response.StatusCode))
 		if response.StatusCode != http.StatusNoContent {
 			// 410 from a gateway that follows the backpressure contract, 404 from an older one
 			if response.StatusCode == http.StatusGone || response.StatusCode == http.StatusNotFound {
@@ -124,7 +138,7 @@ func PushMessage(ctx context.Context, httpClient http.Client, wsgwUrl string, us
 				continue
 			}
 
-			logger.Error().Str("url", url).Msg("failed to send request")
+			logger.Error().Str("connId", connId).Int("status", response.StatusCode).Msg("push failed")
 			err = errors.Join(err, fmt.Errorf("sending message to client finished with unexpected HTTP status: %v", response.StatusCode))
 
 			deviceSpan.RecordError(fmt.Errorf("unexpected status: %v", response.StatusCode))

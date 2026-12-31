@@ -3,8 +3,9 @@
 # into the wsgw-proxy-config config map.
 #
 # It is meant to stay out of the way, so that wsgw's own answers reach the backend: no route or stream timeout (the
-# backend's own apply), circuit breakers far above any load test, no retries and no outlier detection. If it can't reach an
-# instance, it answers 503 itself, without the Retry-After that wsgw's own 503 has.
+# backend's own apply), circuit breakers far above any load test, and no outlier detection. It only retries pushes for which
+# it couldn't connect to an instance. If it can't connect to the others either, it answers 503 itself, without the
+# Retry-After that wsgw's own 503 has.
 admin:
   # Only inside the pod: `kubectl -n wsgw-e2e port-forward deployment/wsgw-proxy 9901`, then e.g.
   # `curl -s localhost:9901/clusters | grep rq_total` for the requests each instance got
@@ -52,6 +53,17 @@ static_resources:
                             cluster: wsgw
                             # Envoy's default is 15s: off, so that wsgw's and the backend's own timeouts decide
                             timeout: 0s
+                            # An instance that has just stopped or died still gets requests until the DNS name no longer
+                            # has it. Such a request goes to another instance. That can't deliver a push twice: without a
+                            # connection, wsgw hasn't seen it.
+                            retry_policy:
+                              retry_on: connect-failure
+                              num_retries: 2
+                              retry_host_predicate:
+                                - name: envoy.retry_host_predicates.previous_hosts
+                                  typed_config:
+                                    "@type": type.googleapis.com/envoy.extensions.retry.host.previous_hosts.v3.PreviousHostsPredicate
+                              host_selection_retry_max_attempts: 5
                 http_filters:
                   - name: envoy.filters.http.router
                     typed_config:
@@ -69,8 +81,11 @@ static_resources:
           # Often, so that a rollout's old pods drop out quickly
           dns_refresh_rate: 1s
       lb_policy: ROUND_ROBIN
+      # Envoy's default is 5s, which a push would wait for an instance that is gone, before it is retried
+      connect_timeout: 0.25s
       # Shorter than the 90s after which wsgw closes an idle connection. Envoy's default is 1h: it would send some
-      # requests on a connection wsgw is just closing, and answer 503, as it doesn't retry.
+      # requests on a connection wsgw is just closing, and answer 503, as it only
+      # retries failed connects.
       typed_extension_protocol_options:
         envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
           "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
@@ -78,12 +93,14 @@ static_resources:
             idle_timeout: 60s
           explicit_http_config:
             http_protocol_options: {}
-      # Envoy's defaults are 1024 each, about what the load tests reach. Envoy would then answer 503 itself.
+      # Envoy's defaults are 1024 each, about what the load tests reach, and only 3 for the retries, which many pushes need
+      # at once when an instance stops. Envoy would then answer 503 itself.
       circuit_breakers:
         thresholds:
           - max_connections: 100000
             max_pending_requests: 100000
             max_requests: 100000
+            max_retries: 100000
       load_assignment:
         cluster_name: wsgw
         endpoints:
