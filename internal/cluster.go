@@ -93,6 +93,39 @@ type ClusterSupport struct {
 	wg        sync.WaitGroup
 }
 
+// valkeyAddress checks WSGW_VALKEY_URL, and returns the address of the Valkey server it names.
+//
+// wsgw uses only the host and port: it always speaks plain Redis to the default database, without a user or a
+// password. The rest of the URL is refused rather than ignored, so that a connection isn't made to a different
+// server, or in a different way, than the one that was configured. The error names the part that isn't supported,
+// and never what it holds: a password must not end up in a log.
+func valkeyAddress(rawURL string) (string, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return "", errors.New("it can't be parsed as a URL")
+	}
+	switch parsed.Scheme {
+	case "redis":
+	case "rediss":
+		return "", errors.New("the rediss:// scheme isn't supported: wsgw doesn't use TLS")
+	default:
+		return "", fmt.Errorf("the %q scheme isn't supported: use redis://", parsed.Scheme)
+	}
+	if parsed.User != nil {
+		if _, hasPassword := parsed.User.Password(); hasPassword {
+			return "", errors.New("a password isn't supported")
+		}
+		return "", errors.New("a user isn't supported")
+	}
+	if database := strings.TrimPrefix(parsed.Path, "/"); database != "" && database != "0" {
+		return "", fmt.Errorf("database %s isn't supported: wsgw always uses database 0", database)
+	}
+	if parsed.Host == "" {
+		return "", errors.New("it has no host:port")
+	}
+	return parsed.Host, nil
+}
+
 // NewClusterSupport returns nil if cluster mode is disabled.
 func NewClusterSupport(conf config.Config) *ClusterSupport {
 	if len(conf.ValkeyURL) == 0 {
@@ -115,12 +148,12 @@ func NewClusterSupport(conf config.Config) *ClusterSupport {
 		scheme = "http"
 	}
 
-	parsedURL, err := url.Parse(conf.ValkeyURL)
+	valkeyAddr, err := valkeyAddress(conf.ValkeyURL)
 	if err != nil {
-		panic(fmt.Sprintf("invalid WSGW_VALKEY_URL %q: %v", conf.ValkeyURL, err))
+		panic(fmt.Sprintf("invalid WSGW_VALKEY_URL: %v", err))
 	}
 	client, err := valkeyotel.NewClient(valkey.ClientOption{
-		InitAddress: []string{parsedURL.Host},
+		InitAddress: []string{valkeyAddr},
 		// We use Valkey for cluster coordination state (owner mappings, heartbeats),
 		// not as a cache. Client-side caching adds CLIENT TRACKING traffic for no
 		// payoff and complicates testing against alternative servers (e.g. miniredis).
@@ -132,7 +165,7 @@ func NewClusterSupport(conf config.Config) *ClusterSupport {
 		ForceSingleClient: true,
 	})
 	if err != nil {
-		panic(fmt.Sprintf("failed to create valkey client for %s: %v", conf.ValkeyURL, err))
+		panic(fmt.Sprintf("failed to create valkey client for %s: %v", valkeyAddr, err))
 	}
 
 	peerClient, err := httppool.NewClient(httppool.Options{

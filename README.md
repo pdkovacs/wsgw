@@ -108,7 +108,7 @@ All configuration is via environment variables, prefixed `WSGW_`.
 | `WSGW_RELAY_RETRY_BUDGET_WINDOW` | `PT30S` | The share is counted in consecutive windows of this length. The first retry in each is always allowed. |
 | `WSGW_ACK_NEW_CONN_WITH_CONN_ID` | `false` | Return the connection ID as the `X-WSGW-CONNECTION-ID` header on the `GET /connect` response. |
 | `WSGW_LOAD_BALANCER_ADDRESS` | `""` | Allowed `Origin` for the WS handshake. *Slated for removal.* |
-| `WSGW_VALKEY_URL` | `""` | Valkey for [running several instances](#running-several-instances), e.g. `redis://valkey:6379`. Empty: wsgw runs as a single instance. |
+| `WSGW_VALKEY_URL` | `""` | Valkey for [running several instances](#running-several-instances), e.g. `redis://valkey:6379`. Only the host and port are used, so the URL has to be `redis://host:port`: wsgw refuses to start if it asks for TLS, a user, a password, or a database other than 0. Empty: wsgw runs as a single instance. |
 | `WSGW_INSTANCE_ADDR` | `WSGW_INSTANCE_IPADDRESS`:`WSGW_SERVER_PORT` | `host:port` where the other instances reach this one. Either this or `WSGW_INSTANCE_IPADDRESS` is required with `WSGW_VALKEY_URL`. |
 | `WSGW_INSTANCE_PROTOCOL` | `http` | The protocol the instances use between them. |
 | `WSGW_HEARTBEAT_INTERVAL` | `PT5S` | How often an instance renews its heartbeat in Valkey. |
@@ -244,7 +244,9 @@ A backend that has to know about lost connections without pushing to them, e.g. 
 
 ### Running several instances
 
-With `WSGW_VALKEY_URL` set, several wsgw instances can serve one backend, and the backend can call any of them:
+With `WSGW_VALKEY_URL` set, several wsgw instances can serve one backend, and the backend can call any of them.
+
+`WSGW_VALKEY_URL` names the server as `redis://host:port`. wsgw uses only the host and port, and refuses to start when the URL asks for something it doesn't do: the `rediss://` scheme, a user, a password, or a database other than 0. Access to Valkey is meant to be restricted around it, e.g. with security groups or network policies.
 
 - Each instance records in Valkey which connections it has. An instance that gets a `POST /message/{id}` or `POST /disconnect/{id}` for another one's connection forwards it there, and passes on the answer.
 - `502` can then also mean that the instance with the connection couldn't be reached. `500` can mean that Valkey couldn't.
