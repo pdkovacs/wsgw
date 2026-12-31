@@ -38,7 +38,7 @@ func NewWsgwHttpClient(maxIdleConns int) (http.Client, error) {
 	return *client, nil
 }
 
-func PushMessage(ctx context.Context, httpClient http.Client, wsgwUrl string, userId string, message *dto.E2EMessage, wsConnIds []string, discardConnId func(connId string)) error {
+func PushMessage(ctx context.Context, httpClient http.Client, wsgwUrl string, userId string, message dto.E2EMessage, wsConnIds []string, discardConnId func(connId string)) error {
 	logger0 := zerolog.Ctx(ctx).With().Str("wsgwUrl", wsgwUrl).Logger()
 	logger0.Debug().Str("recipient", userId).Any("msg", message).Int("targetConnectionCount", len(wsConnIds)).Msg("message to send...")
 
@@ -62,7 +62,7 @@ func PushMessage(ctx context.Context, httpClient http.Client, wsgwUrl string, us
 			trace.WithAttributes(
 				attribute.String("runId", message.TestRunId),
 				attribute.String("msgId", message.Id),
-				attribute.String("destination", message.Destination),
+				attribute.String("destination", connId),
 			),
 		)
 

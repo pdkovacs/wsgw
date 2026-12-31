@@ -132,7 +132,6 @@ func (h *APIHandler) pushInBulk() func(g *gin.Context) {
 		h.metrics.messageRequestCounter.Add(requestCtx, int64(len(allMessages)), metric.WithAttributes(attribute.String("runId", allMessages[0].TestRunId)))
 
 		var errs error
-		var pushErrs error
 
 		logger.Debug().Int("msgCount", len(allMessages)).Msg("sending messages")
 		for _, messageIn := range allMessages {
@@ -140,7 +139,8 @@ func (h *APIHandler) pushInBulk() func(g *gin.Context) {
 			if len(messageIn.TraceData) > 0 {
 				msgCtx = monitoring.ExtractTraceData(msgCtx, messageIn.TraceData)
 			}
-			status, pushErrs = h.pushMessage(msgCtx, &messageIn)
+			pushStatus, pushErrs := h.pushMessage(msgCtx, &messageIn)
+			status = max(status, pushStatus)
 			errs = errors.Join(errs, pushErrs)
 		}
 
@@ -166,6 +166,7 @@ func (h *APIHandler) pushMessage(ctx context.Context, messageIn *dto.E2EMessage)
 	wgWorkUnits := sync.WaitGroup{}
 	wgWorkUnits.Add(len(messageIn.Recipients))
 
+	var resultMu sync.Mutex
 	status := http.StatusNoContent
 	var errs error
 
@@ -187,18 +188,14 @@ func (h *APIHandler) pushMessage(ctx context.Context, messageIn *dto.E2EMessage)
 				}
 				workerLogger.Debug().Msg("working")
 
-				// We don't want this metainfo to be a potentially huge payload, since we don't think push-messages
-				// should have huge payloads.
-				messageIn.Recipients = []string{userId}
-
 				// Skip error logging, callees did it with enough detail already
-				pushStatus, pushErrors := h.pushMessageToUserDevices(workerCtx, messageIn, userId)
-				if pushStatus != http.StatusNoContent {
-					status = pushStatus
-				}
+				pushStatus, pushErrors := h.pushMessageToUserDevices(workerCtx, *messageIn, userId)
+				resultMu.Lock()
+				status = max(status, pushStatus)
 				if pushErrors != nil {
 					errs = errors.Join(errs, pushErrors)
 				}
+				resultMu.Unlock()
 				wgWorkUnits.Done()
 			case <-workerCtx.Done():
 				workerLogger.Debug().Msg("ctx done")
@@ -231,7 +228,7 @@ func (h *APIHandler) pushMessage(ctx context.Context, messageIn *dto.E2EMessage)
 	return status, errs
 }
 
-func (h *APIHandler) pushMessageToUserDevices(ctx context.Context, message *dto.E2EMessage, userId string) (int, error) {
+func (h *APIHandler) pushMessageToUserDevices(ctx context.Context, message dto.E2EMessage, userId string) (int, error) {
 	logger := zerolog.Ctx(ctx).With().Str("userId", userId).Logger()
 
 	status := http.StatusNoContent
@@ -264,6 +261,8 @@ func (h *APIHandler) pushMessageToUserDevices(ctx context.Context, message *dto.
 
 	findDevicesSpan.End()
 
+	// Only send this recipient's metadata. Don't overwrite the shared slice.
+	message.Recipients = []string{userId}
 	errProcessMessage := services.PushMessage(ctx, h.httpClient, h.wsgwUrl, userId, message, wsConnIds, deleteConnId)
 
 	if errProcessMessage != nil {
