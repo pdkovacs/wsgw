@@ -262,3 +262,40 @@ func (s *clusterFailureTestSuite) TestConnectionsAreRegisteredAgainAfterValkeyLo
 		s.Zero(s.timesNotified(client), "no live instance is to be taken for dead")
 	}
 }
+
+// knownBy returns the run ids of the instances that the i-th instance knows.
+func (s *clusterFailureTestSuite) knownBy(i int) map[string]string {
+	return s.wsGateways[i].KnownInstances()
+}
+
+func (s *clusterFailureTestSuite) TestInstancesKnowEachOther() {
+	mortal := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
+	client := s.connectTo(mortal.addr)
+	runId, _, _ := strings.Cut(string(client.connectionId), wsgw.RunIdSeparator)
+
+	for i := range s.wsGateways {
+		s.eventually(func() bool { return len(s.knownBy(i)) == numClusterInstances+1 }, "an instance isn't known")
+		s.Equal(mortal.addr, s.knownBy(i)[runId])
+	}
+}
+
+func (s *clusterFailureTestSuite) TestInstancesStayKnownWhenValkeyFailsOrLosesItsData() {
+	for i := range s.wsGateways {
+		s.eventually(func() bool { return len(s.knownBy(i)) == numClusterInstances }, "an instance isn't known")
+	}
+	before := s.knownBy(0)
+	newRefreshes := s.countNew("wsgw.cluster.refreshes", "outcome")
+
+	s.valkey.Suspend()
+	s.eventually(func() bool { return newRefreshes()["error"] >= numClusterInstances }, "the refreshes haven't failed")
+	s.Equal(before, s.knownBy(0))
+
+	s.valkey.Resume()
+	s.valkey.FlushAll()
+	for runId := range before {
+		s.eventually(func() bool { return s.valkey.Exists("wsgw:instance:" + runId) }, "the record hasn't been renewed")
+	}
+	for i := range s.wsGateways {
+		s.Equal(before, s.knownBy(i))
+	}
+}

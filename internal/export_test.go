@@ -27,4 +27,8 @@ func (s *Server) WithRunId(connId contract.ConnectionID) contract.ConnectionID {
 	return withRunId(s.clusterSupport.myRunId, connId)
 }
 
+// KnownInstances returns the addresses of the instances that the server knows, by their run ids. The server is in cluster
+// mode.
+func (s *Server) KnownInstances() map[string]string { return s.clusterSupport.instances.addrs() }
+
 func (s *Server) Stop(ctx context.Context) error { return s.stop(ctx) }

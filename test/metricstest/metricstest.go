@@ -26,8 +26,8 @@ func Collect(t *testing.T) Metrics {
 	return Metrics{reader}
 }
 
-// ByTag returns the metric's values by the values of the attributes named by tags: a counter's value, or the number of
-// a histogram's samples. The keys are the attributes' values, in the order of tags, separated by spaces. The map is
+// ByTag returns the metric's values by the values of the attributes named by tags: a counter's or a gauge's value, or
+// the number of a histogram's samples. The keys are the attributes' values, in the order of tags, separated by spaces. The map is
 // empty if nothing has been recorded.
 //
 // For example, after two pushes that were answered, and a disconnect whose owner was unreachable:
@@ -55,6 +55,10 @@ func (m Metrics) ByTag(t *testing.T, name string, tags ...string) map[string]int
 			}
 			switch data := metric.Data.(type) {
 			case metricdata.Sum[int64]:
+				for _, point := range data.DataPoints {
+					add(point.Attributes, point.Value)
+				}
+			case metricdata.Gauge[int64]:
 				for _, point := range data.DataPoints {
 					add(point.Attributes, point.Value)
 				}

@@ -32,6 +32,10 @@ import (
 //   wsgw:connections:{ownerId}   SET    connId             — the owner's connections, used by the sweeper
 //   wsgw:heartbeat:{ownerId}     STRING ts (TTL)           — owner liveness
 //   wsgw:sweeper:turn            STRING ownerId (TTL)      — whose turn it is to sweep
+//   wsgw:instance:{runId}        STRING host:port (TTL)    — an instance's address, and its liveness
+//   wsgw:instances               SET    runId              — which instances to read
+//
+// The last two are to replace the others: see cluster_instances.go. Forwarding doesn't use them yet.
 //
 // The owner-string and the entry among the owner's connections are written together via MULTI/EXEC on
 // register/deregister. The latter exists so that the sweeper can answer "what does this
@@ -69,8 +73,8 @@ var errForwardFailed = errors.New("failed to forward to connection owner")
 
 // ClusterSupport is the cluster-mode glue. When the configured Valkey URL is empty,
 // NewClusterSupport returns nil and the surrounding code falls back to single-instance
-// behaviour. Otherwise, Start launches the heartbeat, sweeper and reconciler goroutines; Stop tears
-// them down and clears this instance's heartbeat key.
+// behaviour. Otherwise, Start launches the heartbeat, refresh, sweeper and reconciler goroutines; Stop tears
+// them down and clears this instance's heartbeat key and record.
 type ClusterSupport struct {
 	client valkey.Client
 	// myRunId identifies this run of this instance. It is part of myId, and of the ids of the connections.
@@ -84,6 +88,8 @@ type ClusterSupport struct {
 	peerAnswerTimeout time.Duration
 	settings          config.ClusterSettings
 	metrics           clusterMetrics
+	// instances are the instances of the cluster, as last read from Valkey.
+	instances *knownInstances
 
 	// myConns are the connections that should be registered in Valkey for this instance. A connection is here from just
 	// before it is registered until it is deregistered, i.e. until the app has been notified of its end: longer than in
@@ -158,6 +164,7 @@ func NewClusterSupport(conf config.Config) *ClusterSupport {
 		peerAnswerTimeout: conf.Push.RegistrationWaitTimeout + conf.Push.SendLockTimeout + defaultClientWriteTimeout + peerAnswerMargin,
 		settings:          conf.Cluster,
 		metrics:           newClusterMetrics(),
+		instances:         newKnownInstances(conf.Cluster.HeartbeatTTL),
 		myConns:           make(map[contract.ConnectionID]struct{}),
 		stopLoops:         func() {},
 	}
@@ -169,9 +176,10 @@ func addrOfOwner(ownerId string) string {
 	return addr
 }
 
-// Start launches the heartbeat, sweeper and reconciler goroutines. It also writes an initial heartbeat
+// Start launches the heartbeat, refresh, sweeper and reconciler goroutines. It also writes an initial heartbeat
 // synchronously so that any connections registered immediately afterwards are not seen as
-// orphans by a fast-moving sweeper on a peer.
+// orphans by a fast-moving sweeper on a peer. For the same reason, the instances are refreshed once: this instance is
+// known, and knows the others, before it accepts connections.
 func (c *ClusterSupport) Start(ctx context.Context) error {
 	logger := zerolog.Ctx(ctx).With().Str("unit", "cluster").Str("myId", c.myId).Logger()
 
@@ -181,9 +189,16 @@ func (c *ClusterSupport) Start(ctx context.Context) error {
 		return err
 	}
 
+	if err := c.refreshInstances(ctx); err != nil {
+		logger.Error().Err(err).Msg("initial refresh of the instances failed")
+		c.client.Close()
+		return err
+	}
+
 	loopsCtx, stopLoops := context.WithCancel(ctx)
 	c.stopLoops = stopLoops
 	c.wg.Go(func() { c.heartbeatLoop(loopsCtx) })
+	c.wg.Go(func() { c.refreshLoop(loopsCtx) })
 	c.wg.Go(func() { c.sweeperLoop(loopsCtx) })
 	c.wg.Go(func() { c.reconcilerLoop(loopsCtx) })
 	logger.Info().Msg("cluster support started")
@@ -191,17 +206,20 @@ func (c *ClusterSupport) Start(ctx context.Context) error {
 }
 
 // Stop signals the goroutines to exit, waits for them, deletes this instance's heartbeat
-// key (so peers detect us as gone within one sweep cycle), and closes the Valkey client.
+// key (so peers detect us as gone within one sweep cycle) and its record, and closes the Valkey client.
 // To be called when the connections have ended, since they deregister themselves.
 func (c *ClusterSupport) Stop(ctx context.Context) {
 	c.stopLoops()
 	c.wg.Wait()
 
 	// Best-effort: announce departure. If Valkey is already unreachable on shutdown, the
-	// TTL will clear the key on its own.
+	// TTL will clear the keys on its own, and a peer the member.
 	delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), valkeyTimeout)
 	defer cancel()
-	c.client.Do(delCtx, c.client.B().Del().Key(keyHeartbeat+c.myId).Build())
+	c.client.DoMulti(delCtx,
+		c.client.B().Del().Key(keyHeartbeat+c.myId, keyInstance+c.myRunId).Build(),
+		c.client.B().Srem().Key(keyInstances).Member(c.myRunId).Build(),
+	)
 
 	c.client.Close()
 }
