@@ -32,12 +32,11 @@ type Config struct {
 	// WSGW_INSTANCE_IPADDRESS + WSGW_SERVER_PORT.
 	InstanceAddr string
 	// ValkeyURL turns cluster mode on. When it is empty, the gateway runs as a single instance.
-	ValkeyURL             string
-	OtlpEndpoint          string
-	OtlpServiceNamespace  string
-	OtlpServiceName       string
-	OtlpServiceInstanceId string
-	OtlpTraceSampleAll    bool
+	ValkeyURL            string
+	OtlpEndpoint         string
+	OtlpServiceNamespace string
+	OtlpServiceName      string
+	OtlpTraceSampleAll   bool
 }
 
 const envNamePrefix = "WSGW_"
@@ -127,25 +126,18 @@ var DefaultRelaySettings = RelaySettings{
 	RelayRetryBudgetWindow:     30 * time.Second,
 }
 
-// ClusterSettings are how often the instances of a cluster check on each other, and on their own records in Valkey.
+// ClusterSettings are how the instances of a cluster notice that one of them has died.
 type ClusterSettings struct {
 	// HeartbeatInterval is how often an instance renews its heartbeat.
 	HeartbeatInterval time.Duration
 	// HeartbeatTTL is how long after its last heartbeat an instance is taken for dead. It has to be longer than
 	// HeartbeatInterval: several times as long, so that a missed heartbeat or two don't matter.
 	HeartbeatTTL time.Duration
-	// SweepInterval is how often the instances look for dead ones, taking turns. Together with HeartbeatTTL, it sets how
-	// long it takes at most to notice that an instance has died.
-	SweepInterval time.Duration
-	// ReconcileInterval bounds how long a wrong registration in Valkey can last.
-	ReconcileInterval time.Duration
 }
 
 var DefaultClusterSettings = ClusterSettings{
 	HeartbeatInterval: 5 * time.Second,
 	HeartbeatTTL:      15 * time.Second,
-	SweepInterval:     10 * time.Second,
-	ReconcileInterval: 10 * time.Second,
 }
 
 // DefaultPushSettings are wsgw-jakarta's defaults.
@@ -175,25 +167,24 @@ func GetConfig(args []string) Config {
 		},
 	}), nil)
 	return Config{
-		ServerHost:            k.String("SERVER_HOST"),
-		ServerPort:            k.Int("SERVER_PORT"),
-		AppBaseUrl:            k.String("APP_BASE_URL"),
-		MaxIdleAppConns:       positiveInt(k, "MAX_IDLE_APP_CONNS", DefaultMaxIdleAppConns),
-		MaxPushBytes:          positiveInt(k, "MAX_PUSH_BYTES", DefaultMaxPushBytes),
-		ShutdownTimeout:       positiveDuration(k, "SHUTDOWN_TIMEOUT", DefaultShutdownTimeout),
-		Push:                  readPushSettings(k),
-		Connect:               readConnectSettings(k),
-		Relay:                 readRelaySettings(k),
-		Cluster:               readClusterSettings(k),
-		AckNewConnWithConnId:  k.Bool("ACK_NEW_CONN_WITH_CONN_ID"),
-		LoadBalancerAddress:   k.String("LOAD_BALANCER_ADDRESS"),
-		InstanceAddr:          k.String("INSTANCE_ADDR"),
-		ValkeyURL:             k.String("VALKEY_URL"),
-		OtlpEndpoint:          k.String("OTLP_ENDPOINT"),
-		OtlpServiceNamespace:  k.String("OTLP_SERVICE_NAMESPACE"),
-		OtlpServiceName:       k.String("OTLP_SERVICE_NAME"),
-		OtlpServiceInstanceId: k.String("OTLP_SERVICE_INSTANCE_ID"),
-		OtlpTraceSampleAll:    k.Bool("OTLP_TRACE_SAMPLE_ALL"),
+		ServerHost:           k.String("SERVER_HOST"),
+		ServerPort:           k.Int("SERVER_PORT"),
+		AppBaseUrl:           k.String("APP_BASE_URL"),
+		MaxIdleAppConns:      positiveInt(k, "MAX_IDLE_APP_CONNS", DefaultMaxIdleAppConns),
+		MaxPushBytes:         positiveInt(k, "MAX_PUSH_BYTES", DefaultMaxPushBytes),
+		ShutdownTimeout:      positiveDuration(k, "SHUTDOWN_TIMEOUT", DefaultShutdownTimeout),
+		Push:                 readPushSettings(k),
+		Connect:              readConnectSettings(k),
+		Relay:                readRelaySettings(k),
+		Cluster:              readClusterSettings(k),
+		AckNewConnWithConnId: k.Bool("ACK_NEW_CONN_WITH_CONN_ID"),
+		LoadBalancerAddress:  k.String("LOAD_BALANCER_ADDRESS"),
+		InstanceAddr:         k.String("INSTANCE_ADDR"),
+		ValkeyURL:            k.String("VALKEY_URL"),
+		OtlpEndpoint:         k.String("OTLP_ENDPOINT"),
+		OtlpServiceNamespace: k.String("OTLP_SERVICE_NAMESPACE"),
+		OtlpServiceName:      k.String("OTLP_SERVICE_NAME"),
+		OtlpTraceSampleAll:   k.Bool("OTLP_TRACE_SAMPLE_ALL"),
 	}
 }
 
@@ -266,8 +257,6 @@ func readClusterSettings(k *koanf.Koanf) ClusterSettings {
 	settings := ClusterSettings{
 		HeartbeatInterval: positiveDuration(k, "HEARTBEAT_INTERVAL", DefaultClusterSettings.HeartbeatInterval),
 		HeartbeatTTL:      positiveDuration(k, "HEARTBEAT_TTL", DefaultClusterSettings.HeartbeatTTL),
-		SweepInterval:     positiveDuration(k, "SWEEP_INTERVAL", DefaultClusterSettings.SweepInterval),
-		ReconcileInterval: positiveDuration(k, "RECONCILE_INTERVAL", DefaultClusterSettings.ReconcileInterval),
 	}
 	if settings.HeartbeatTTL <= settings.HeartbeatInterval {
 		// The other instances would take this one for dead between two heartbeats.
@@ -328,21 +317,23 @@ func ParseDuration(text string) (time.Duration, error) {
 	return total, nil
 }
 
-var instanceId string
-var instanceIdOnce sync.Once
+var otlpServiceInstanceId string
+var otlpServiceInstanceIdOnce sync.Once
 
-func GetInstanceId() string {
-	instanceIdOnce.Do(func() {
-		instanceId = os.Getenv(fmt.Sprintf("%s%s", envNamePrefix, "OTLP_SERVICE_INSTANCE_ID"))
-		if len(instanceId) == 0 {
+// GetOtlpServiceInstanceId returns the service.instance.id for the metrics, the traces and the logs:
+// WSGW_OTLP_SERVICE_INSTANCE_ID, or the hostname. It has nothing to do with the instance ids of cluster mode.
+func GetOtlpServiceInstanceId() string {
+	otlpServiceInstanceIdOnce.Do(func() {
+		otlpServiceInstanceId = os.Getenv(fmt.Sprintf("%s%s", envNamePrefix, "OTLP_SERVICE_INSTANCE_ID"))
+		if len(otlpServiceInstanceId) == 0 {
 			var err error
-			if instanceId, err = os.Hostname(); err != nil {
+			if otlpServiceInstanceId, err = os.Hostname(); err != nil {
 				fmt.Fprintf(os.Stderr, "failed to query hostname: %#v\n", err)
 				panic(fmt.Sprintf("failed to query hostname: %v\n", err))
 			}
 		}
 	})
-	return instanceId
+	return otlpServiceInstanceId
 }
 
 const OtelScope = "github.com/pdkovacs/wsgw/-"

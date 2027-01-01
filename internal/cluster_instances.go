@@ -10,94 +10,95 @@ import (
 	"github.com/valkey-io/valkey-go"
 )
 
-// The instances of the cluster: their records in Valkey, and each instance's copy of them in memory.
+// The instances of the cluster: their heartbeats in Valkey, and each instance's copy of them in memory.
 // See doc/design/notes/owner-in-connection-id.md.
 
 const (
-	keyInstance  = keyPrefix + "instance:"
+	keyHeartbeat = keyPrefix + "heartbeat:"
 	keyInstances = keyPrefix + "instances"
 )
 
-// knownInstances is an instance's copy of the records of all instances, its own included.
+// knownInstances is an instance's copy of the heartbeats of all instances, its own included.
 type knownInstances struct {
 	mux sync.Mutex
-	// byRunId has the instances by the ids of their runs.
-	byRunId map[string]knownInstance
-	// forgetAfter is how long an instance's record has to be missing before the instance is removed.
+	// byId has the instances by their ids.
+	byId map[string]knownInstance
+	// forgetAfter is how long an instance's heartbeat has to be missing before the instance is removed.
 	forgetAfter time.Duration
 }
 
 type knownInstance struct {
 	// addr is where the peers reach the instance: host:port.
 	addr string
-	// missingSince is when the instance's record was first found missing. It is zero if the last read found the record.
+	// missingSince is when the instance's heartbeat was first found missing. It is zero if the last read found the
+	// heartbeat.
 	missingSince time.Time
 }
 
 func newKnownInstances(forgetAfter time.Duration) *knownInstances {
-	return &knownInstances{byRunId: map[string]knownInstance{}, forgetAfter: forgetAfter}
+	return &knownInstances{byId: map[string]knownInstance{}, forgetAfter: forgetAfter}
 }
 
-// update takes over the records (run id → address) that have been read from Valkey at the time now. An instance without
-// a record stays until its record has been missing for forgetAfter: if Valkey lost the records, or they expired while it
-// was unavailable, this gives the instances time to renew them.
-func (k *knownInstances) update(records map[string]string, now time.Time) {
+// update takes over the heartbeats (instance id → address) that have been read from Valkey at the time now. An instance
+// without a heartbeat stays until its heartbeat has been missing for forgetAfter: if Valkey lost the heartbeats, or
+// they expired while it was unavailable, this gives the instances time to renew them.
+func (k *knownInstances) update(heartbeats map[string]string, now time.Time) {
 	k.mux.Lock()
 	defer k.mux.Unlock()
-	for runId, instance := range k.byRunId {
-		if _, ok := records[runId]; ok {
+	for instanceId, instance := range k.byId {
+		if _, ok := heartbeats[instanceId]; ok {
 			continue
 		}
 		if instance.missingSince.IsZero() {
 			instance.missingSince = now
-			k.byRunId[runId] = instance
+			k.byId[instanceId] = instance
 		} else if now.Sub(instance.missingSince) >= k.forgetAfter {
-			delete(k.byRunId, runId)
+			delete(k.byId, instanceId)
 		}
 	}
-	for runId, addr := range records {
-		k.byRunId[runId] = knownInstance{addr: addr}
+	for instanceId, addr := range heartbeats {
+		k.byId[instanceId] = knownInstance{addr: addr}
 	}
 }
 
-// readFailed keeps the copy as it is. How long a record has been missing is counted from the next read on: while Valkey
-// is unavailable, no instance can renew its record.
+// readFailed keeps the copy as it is. How long a heartbeat has been missing is counted from the next read on: while
+// Valkey is unavailable, no instance can renew its heartbeat.
 func (k *knownInstances) readFailed() {
 	k.mux.Lock()
 	defer k.mux.Unlock()
-	for runId, instance := range k.byRunId {
+	for instanceId, instance := range k.byId {
 		instance.missingSince = time.Time{}
-		k.byRunId[runId] = instance
+		k.byId[instanceId] = instance
 	}
 }
 
 // addr returns the instance's address, and whether the instance is known.
-func (k *knownInstances) addr(runId string) (string, bool) {
+func (k *knownInstances) addr(instanceId string) (string, bool) {
 	k.mux.Lock()
 	defer k.mux.Unlock()
-	instance, ok := k.byRunId[runId]
+	instance, ok := k.byId[instanceId]
 	return instance.addr, ok
 }
 
-func (k *knownInstances) add(runId string, addr string) {
+func (k *knownInstances) add(instanceId string, addr string) {
 	k.mux.Lock()
 	defer k.mux.Unlock()
-	k.byRunId[runId] = knownInstance{addr: addr}
+	k.byId[instanceId] = knownInstance{addr: addr}
 }
 
-func (k *knownInstances) remove(runId string) {
+func (k *knownInstances) remove(instanceId string) {
 	k.mux.Lock()
 	defer k.mux.Unlock()
-	delete(k.byRunId, runId)
+	delete(k.byId, instanceId)
 }
 
-// addrs returns the addresses of the instances by their run ids.
+// addrs returns the addresses of the instances by their ids.
 func (k *knownInstances) addrs() map[string]string {
 	k.mux.Lock()
 	defer k.mux.Unlock()
-	addrs := make(map[string]string, len(k.byRunId))
-	for runId, instance := range k.byRunId {
-		addrs[runId] = instance.addr
+	addrs := make(map[string]string, len(k.byId))
+	for instanceId, instance := range k.byId {
+		addrs[instanceId] = instance.addr
 	}
 	return addrs
 }
@@ -105,44 +106,44 @@ func (k *knownInstances) addrs() map[string]string {
 // addrOf returns the address of the instance. It only asks Valkey if the instance isn't known: that is normal for one that
 // has just started, since the app can push to its first connections before the next refresh. The error is errOwnerNotFound
 // if there is no such instance, and another one if Valkey couldn't be asked.
-func (c *ClusterSupport) addrOf(ctx context.Context, runId string) (string, error) {
-	if addr, ok := c.instances.addr(runId); ok {
+func (c *ClusterSupport) addrOf(ctx context.Context, instanceId string) (string, error) {
+	if addr, ok := c.instances.addr(instanceId); ok {
 		return addr, nil
 	}
-	addr, err := c.readRecord(ctx, runId)
+	addr, err := c.readHeartbeat(ctx, instanceId)
 	if valkey.IsValkeyNil(err) {
 		return "", errOwnerNotFound
 	}
 	if err != nil {
-		return "", fmt.Errorf("read the record of instance %s: %w", runId, err)
+		return "", fmt.Errorf("read the heartbeat of instance %s: %w", instanceId, err)
 	}
-	c.instances.add(runId, addr)
+	c.instances.add(instanceId, addr)
 	return addr, nil
 }
 
-// forgetIfGone is for an instance that can't be reached. It returns true if the instance has no record any more, either:
-// it is gone, and isn't known from then on. If Valkey can't be asked, the instance may still be there.
-func (c *ClusterSupport) forgetIfGone(ctx context.Context, runId string) bool {
-	_, err := c.readRecord(ctx, runId)
+// forgetIfGone is for an instance that can't be reached. It returns true if the instance has no heartbeat any more,
+// either: it is gone, and isn't known from then on. If Valkey can't be asked, the instance may still be there.
+func (c *ClusterSupport) forgetIfGone(ctx context.Context, instanceId string) bool {
+	_, err := c.readHeartbeat(ctx, instanceId)
 	switch {
 	case err == nil:
 		return false
 	case valkey.IsValkeyNil(err):
-		c.instances.remove(runId)
+		c.instances.remove(instanceId)
 		return true
 	default:
 		if ctx.Err() == nil { // otherwise, it is the app that has given up
-			zerolog.Ctx(ctx).Warn().Err(err).Str("runId", runId).Msg("can't tell whether the unreachable instance is gone")
+			zerolog.Ctx(ctx).Warn().Err(err).Str("instanceId", instanceId).Msg("can't tell whether the unreachable instance is gone")
 		}
 		return false
 	}
 }
 
-// readRecord returns the address in the instance's record. The error is Valkey's null if there is no record.
-func (c *ClusterSupport) readRecord(ctx context.Context, runId string) (string, error) {
+// readHeartbeat returns the address in the instance's heartbeat. The error is Valkey's null if there is no heartbeat.
+func (c *ClusterSupport) readHeartbeat(ctx context.Context, instanceId string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, valkeyTimeout)
 	defer cancel()
-	return c.client.Do(ctx, c.client.B().Get().Key(keyInstance+runId).Build()).ToString()
+	return c.client.Do(ctx, c.client.B().Get().Key(keyHeartbeat+instanceId).Build()).ToString()
 }
 
 func (c *ClusterSupport) refreshLoop(ctx context.Context) {
@@ -163,85 +164,87 @@ func (c *ClusterSupport) refreshLoop(ctx context.Context) {
 	}
 }
 
-// refreshInstances renews the record of this instance, and updates the copy of all instances' records. If it fails, the
-// copy stays as it is.
+// refreshInstances renews the heartbeat of this instance, and updates the copy of all instances' heartbeats. If it
+// fails, the copy stays as it is.
 func (c *ClusterSupport) refreshInstances(ctx context.Context) error {
-	records, err := c.exchangeRecords(ctx)
+	heartbeats, err := c.exchangeHeartbeats(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err() // a round cut short by Stop says nothing about Valkey
 	}
 	if err != nil {
 		c.instances.readFailed()
 	} else {
-		c.instances.update(records, time.Now())
+		c.instances.update(heartbeats, time.Now())
 	}
 	c.metrics.instancesRefreshed(ctx, len(c.instances.addrs()), err)
 	return err
 }
 
-// exchangeRecords renews the record of this instance, and returns the records of all instances: run id → address.
-func (c *ClusterSupport) exchangeRecords(ctx context.Context) (map[string]string, error) {
+// exchangeHeartbeats renews the heartbeat of this instance, and returns the heartbeats of all instances: instance id →
+// address.
+func (c *ClusterSupport) exchangeHeartbeats(ctx context.Context) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, valkeyTimeout)
 	defer cancel()
 
-	// The record first, so that no peer finds this instance in the set without its record, and removes it.
+	// The heartbeat first, so that no peer finds this instance in the set without its heartbeat, and removes it.
 	for _, resp := range c.client.DoMulti(ctx,
-		c.client.B().Set().Key(keyInstance+c.myRunId).Value(addrOfOwner(c.myId)).PxMilliseconds(c.settings.HeartbeatTTL.Milliseconds()).Build(),
-		c.client.B().Sadd().Key(keyInstances).Member(c.myRunId).Build(),
+		c.client.B().Set().Key(keyHeartbeat+c.myInstanceId).Value(c.myAddr).PxMilliseconds(c.settings.HeartbeatTTL.Milliseconds()).Build(),
+		c.client.B().Sadd().Key(keyInstances).Member(c.myInstanceId).Build(),
 	) {
 		if err := resp.Error(); err != nil {
-			return nil, fmt.Errorf("renew the instance's record: %w", err)
+			return nil, fmt.Errorf("renew the instance's heartbeat: %w", err)
 		}
 	}
 
-	runIds, err := c.client.Do(ctx, c.client.B().Smembers().Key(keyInstances).Build()).AsStrSlice()
+	instanceIds, err := c.client.Do(ctx, c.client.B().Smembers().Key(keyInstances).Build()).AsStrSlice()
 	if err != nil {
 		return nil, fmt.Errorf("list the instances: %w", err)
 	}
-	if len(runIds) == 0 {
+	if len(instanceIds) == 0 {
 		return nil, nil // Valkey has just lost its data
 	}
-	keys := make([]string, len(runIds))
-	for i, runId := range runIds {
-		keys[i] = keyInstance + runId
+	keys := make([]string, len(instanceIds))
+	for i, instanceId := range instanceIds {
+		keys[i] = keyHeartbeat + instanceId
 	}
 	values, err := c.client.Do(ctx, c.client.B().Mget().Key(keys...).Build()).ToArray()
 	if err != nil {
-		return nil, fmt.Errorf("read the instances' records: %w", err)
+		return nil, fmt.Errorf("read the instances' heartbeats: %w", err)
 	}
 
-	records := make(map[string]string, len(runIds))
-	var withoutRecord []string
+	heartbeats := make(map[string]string, len(instanceIds))
+	var withoutHeartbeat []string
 	for i, value := range values {
 		if value.IsNil() {
-			withoutRecord = append(withoutRecord, runIds[i])
+			withoutHeartbeat = append(withoutHeartbeat, instanceIds[i])
 			continue
 		}
 		addr, err := value.ToString()
 		if err != nil {
-			return nil, fmt.Errorf("read the record of instance %s: %w", runIds[i], err)
+			return nil, fmt.Errorf("read the heartbeat of instance %s: %w", instanceIds[i], err)
 		}
-		records[runIds[i]] = addr
+		heartbeats[instanceIds[i]] = addr
 	}
 
-	if len(withoutRecord) > 0 {
-		// One of them may be alive after all, and renew its record between our reading it and this command. It is then
-		// missing from the set until it renews its record again. That does no harm: the instances that know it keep it for
-		// longer than that.
-		if err := c.client.Do(ctx, c.client.B().Srem().Key(keyInstances).Member(withoutRecord...).Build()).Error(); err != nil {
-			// The records have been read all the same, and the next round tries again.
+	if len(withoutHeartbeat) > 0 {
+		// One of them may be alive after all, and renew its heartbeat between our reading it and this command. It is
+		// then missing from the set until it renews its heartbeat again. That does no harm: the instances that know it
+		// keep it for longer than that.
+		if err := c.client.Do(ctx, c.client.B().Srem().Key(keyInstances).Member(withoutHeartbeat...).Build()).Error(); err != nil {
+			// The heartbeats have been read all the same, and the next round tries again.
 			logger := zerolog.Ctx(ctx).With().Str("unit", "cluster.instances").Logger()
-			logger.Warn().Err(err).Msg("removing the instances without a record failed")
+			logger.Warn().Err(err).Msg("removing the instances without a heartbeat failed")
 		}
 	}
-	return records, nil
+	return heartbeats, nil
 }
 
-// removeRecord removes the record of this instance, and its member of the set. It is best-effort: if it fails, the record
-// expires, and a peer removes the member. To be called when refreshLoop has ended, which would write them again.
-func (c *ClusterSupport) removeRecord(ctx context.Context) {
+// removeHeartbeat removes the heartbeat of this instance, and its member of the set. It is best-effort: if it fails,
+// the heartbeat expires, and a peer removes the member. To be called when refreshLoop has ended, which would write them
+// again.
+func (c *ClusterSupport) removeHeartbeat(ctx context.Context) {
 	c.client.DoMulti(ctx,
-		c.client.B().Del().Key(keyInstance+c.myRunId).Build(),
-		c.client.B().Srem().Key(keyInstances).Member(c.myRunId).Build(),
+		c.client.B().Del().Key(keyHeartbeat+c.myInstanceId).Build(),
+		c.client.B().Srem().Key(keyInstances).Member(c.myInstanceId).Build(),
 	)
 }

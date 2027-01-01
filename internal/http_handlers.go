@@ -103,7 +103,7 @@ func connectHandler(
 		// finding nothing.
 		connId := createConnectionId(requestContext)
 		if clusterSupport != nil {
-			connId = withRunId(clusterSupport.myRunId, connId)
+			connId = withInstanceId(clusterSupport.myInstanceId, connId)
 		}
 		zerolog.Ctx(requestContext).Debug().Str(contract.ConnectionIDKey, string(connId)).Msg("connectionId created")
 		conn, stoppingErr := ws.register(connId)
@@ -116,12 +116,6 @@ func connectHandler(
 		}
 		defer ws.handlerFinished()
 		defer ws.remove(conn)
-
-		if clusterSupport != nil {
-			// A failure is logged, and has no other consequence: requests are forwarded without this registration.
-			_ = clusterSupport.registerConnection(requestContext, conn.id)
-			defer func() { _ = clusterSupport.deregisterConnection(requestContext, conn.id) }()
-		}
 
 		start := time.Now()
 		clientConnectErr := relayConnectToApp(requestContext, app, g.Request, conn.id, admission.settings.ConnectWaitTimeout)
@@ -215,11 +209,11 @@ func connectHandler(
 	}
 }
 
-// tellInstance adds the run id of this instance to the answers in cluster mode. See instanceHeaderKey.
+// tellInstance adds the id of this instance to the answers in cluster mode. See instanceHeaderKey.
 func tellInstance(clusterSupport *ClusterSupport) gin.HandlerFunc {
 	return func(g *gin.Context) {
 		if clusterSupport != nil {
-			g.Header(instanceHeaderKey, clusterSupport.myRunId)
+			g.Header(instanceHeaderKey, clusterSupport.myInstanceId)
 		}
 	}
 }
@@ -337,8 +331,8 @@ func pushHandler(ws *wsConnections, maxPushBytes int, clusterSupport *ClusterSup
 func answerFromOwner(g *gin.Context, answer peerAnswer, err error) {
 	switch {
 	case errors.Is(err, errForwardFailed):
-		// The owner is unreachable, but may still be there: the app can try again, and gets 410 once the owner's record has
-		// expired.
+		// The owner is unreachable, but may still be there: the app can try again, and gets 410 once the owner's
+		// heartbeat has expired.
 		g.AbortWithStatus(http.StatusBadGateway)
 	case err != nil:
 		g.AbortWithStatus(http.StatusInternalServerError)

@@ -99,34 +99,34 @@ func (s *clusterSupportTestSuite) TestRelayAMessageToApp() {
 	wg.Wait()
 }
 
-// TestConnectionIdTellsTheOwner: a connection's id starts with the run id of the instance that has it, the same that the
-// owner record in Valkey ends with.
+// TestConnectionIdTellsTheOwner: a connection's id starts with the id of the instance that has it, under which Valkey has
+// the instance's address.
 func (s *clusterSupportTestSuite) TestConnectionIdTellsTheOwner() {
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
 	createdId := wsgw.CreateID(ctx)
 	s.connIdGenerator = func() contract.ConnectionID { return createdId }
 
-	runIds := map[string]struct{}{}
+	instanceIds := map[string]struct{}{}
 	for _, addr := range s.instanceAddrs {
 		client := NewClient(addr, nil)
 		_, err := client.connect(ctx)
 		s.Require().NoError(err)
 		s.mockApp.On(mockapp.MockMethodDisconnected, client.connectionId)
 
-		runId, rest, _ := strings.Cut(string(client.connectionId), wsgw.RunIdSeparator)
+		instanceId, rest, _ := strings.Cut(string(client.connectionId), wsgw.InstanceIdSeparator)
 		s.Equal(string(createdId), rest)
-		_, err = xid.FromString(runId)
+		_, err = xid.FromString(instanceId)
 		s.NoError(err)
-		owner, err := s.valkey.Get(ownerKey(client))
+		ownerAddr, err := s.valkey.Get("wsgw:heartbeat:" + instanceId)
 		s.NoError(err)
-		s.Equal(addr+"/"+runId, owner)
-		runIds[runId] = struct{}{}
+		s.Equal(addr, ownerAddr)
+		instanceIds[instanceId] = struct{}{}
 
 		_ = client.disconnect(ctx)
 		<-s.mockApp.OnDisconnect(client.connectionId)
 	}
-	s.Len(runIds, numClusterInstances, "each instance has a run id of its own")
+	s.Len(instanceIds, numClusterInstances, "each instance has an id of its own")
 }
 
 // TestForwardAPush: this is the test that actually exercises cluster mode.
@@ -184,35 +184,6 @@ func (s *clusterSupportTestSuite) TestForwardAPush() {
 
 	s.Equal(map[string]int64{"/message answered": nrClients}, newForwards())
 	s.Equal(map[string]int64{"forwarded": nrClients, "delivered": nrClients}, newPushes(), "once by the forwarder, and once by the owner")
-}
-
-// TestOwnerKeyRemovedAfterDisconnect: closes the loop on cleanup. The owner key in
-// Valkey must be gone after the client disconnects; otherwise we'd accumulate stale
-// entries that would only get reaped via the heartbeat-TTL sweep.
-func (s *clusterSupportTestSuite) TestOwnerKeyRemovedAfterDisconnect() {
-	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
-	defer cancel()
-
-	s.connIdGenerator = func() contract.ConnectionID { return wsgw.CreateID(ctx) }
-
-	client := NewClient(s.instanceAddrs[0], nil)
-	_, err := client.connect(ctx)
-	s.NoError(err)
-	connId := client.connectionId
-
-	s.mockApp.On(mockapp.MockMethodDisconnected, connId)
-
-	ownerKey := "wsgw:owner:" + string(connId)
-	owner, getErr := s.valkey.Get(ownerKey)
-	s.NoError(getErr)
-	s.True(strings.HasPrefix(owner, s.instanceAddrs[0]+"/"), "owner record must point to the connecting instance")
-
-	_ = client.disconnect(ctx)
-	<-s.mockApp.OnDisconnect(connId)
-
-	// Deregistration runs in the disconnect path; give it a moment to land in Valkey.
-	s.Eventually(func() bool { return !s.valkey.Exists(ownerKey) },
-		2*time.Second, 20*time.Millisecond, "key %s still present", ownerKey)
 }
 
 // TestForwardPushAndRelayMixed combines forwarded pushes with client→app relays, with many clients in parallel. Each
@@ -350,7 +321,7 @@ func (s *clusterSupportTestSuite) TestPushViaPeerBeforeTheWebSocketIsAccepted() 
 	defer cancel()
 	createdId := wsgw.CreateID(ctx)
 	s.connIdGenerator = func() contract.ConnectionID { return createdId }
-	connId := s.wsGateways[ownerIdx].WithRunId(createdId)
+	connId := s.wsGateways[ownerIdx].WithInstanceId(createdId)
 
 	pushed := make(chan error, 1)
 	s.mockApp.BeforeAccepting(connId, func() {

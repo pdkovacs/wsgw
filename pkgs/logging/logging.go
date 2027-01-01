@@ -75,7 +75,7 @@ func Get() zerolog.Logger {
 			Level(zerolog.Level(logLevel)).
 			With().
 			Timestamp().
-			Str("instanceId", config.GetInstanceId()).
+			Str("serviceInstanceId", config.GetOtlpServiceInstanceId()).
 			Str("git_revision", gitRevision).
 			Str("go_version", buildInfo.GoVersion).
 			Str("app_xid", xid.New().String())
