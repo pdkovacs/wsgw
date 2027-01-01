@@ -116,7 +116,7 @@ func registerInstance(t *testing.T, store *miniredis.Miniredis, instanceId strin
 	require.NoError(t, store.Set("wsgw:heartbeat:"+instanceId, strings.TrimPrefix(server.URL, "http://")))
 }
 
-// newClusterMember returns the cluster support of an instance that knows no others yet.
+// newClusterMember returns an instance, as a member of the cluster, that knows no others yet.
 func newClusterMember(t *testing.T, store *miniredis.Miniredis) *cluster.Member {
 	clusterMember := cluster.NewMember(config.Config{
 		InstanceAddr:    "me:1",

@@ -66,8 +66,8 @@ func TestInstancesGetToKnowEachOther(t *testing.T) {
 	ctx := context.Background()
 	metrics := metricstest.Collect(t)
 	store := miniredis.RunT(t)
-	first := newTestInstance(t, store, "a:1")
-	second := newTestInstance(t, store, "b:1")
+	first := newTestMemberAt(t, store, "a:1")
+	second := newTestMemberAt(t, store, "b:1")
 
 	require.NoError(t, first.refreshInstances(ctx))
 	require.Equal(t, map[string]string{first.myInstanceId: "a:1"}, first.instances.addrs())
@@ -88,9 +88,9 @@ func TestInstancesGetToKnowEachOther(t *testing.T) {
 func TestRestartedInstanceIsAnotherOne(t *testing.T) {
 	ctx := context.Background()
 	store := miniredis.RunT(t)
-	previous := newTestInstance(t, store, "a:1")
+	previous := newTestMemberAt(t, store, "a:1")
 	require.NoError(t, previous.refreshInstances(ctx))
-	restarted := newTestInstance(t, store, "a:1")
+	restarted := newTestMemberAt(t, store, "a:1")
 
 	require.NoError(t, restarted.refreshInstances(ctx))
 
@@ -100,8 +100,8 @@ func TestRestartedInstanceIsAnotherOne(t *testing.T) {
 func TestInstanceWithoutAHeartbeatIsRemovedFromTheSetUntilItIsBack(t *testing.T) {
 	ctx := context.Background()
 	store := miniredis.RunT(t)
-	silent := newTestInstance(t, store, "a:1")
-	other := newTestInstance(t, store, "b:1")
+	silent := newTestMemberAt(t, store, "a:1")
+	other := newTestMemberAt(t, store, "b:1")
 	require.NoError(t, silent.refreshInstances(ctx))
 	store.FastForward(config.DefaultClusterSettings.HeartbeatTTL)
 
@@ -125,8 +125,8 @@ func TestRefreshFailsIfAnyCommandFails(t *testing.T) {
 		t.Run(failing, func(t *testing.T) {
 			ctx := context.Background()
 			metrics := metricstest.Collect(t)
-			cluster, store := newTestCluster(t)
-			require.NoError(t, cluster.refreshInstances(ctx))
+			member, store := newTestMember(t)
+			require.NoError(t, member.refreshInstances(ctx))
 			store.Server().SetPreHook(func(peer *server.Peer, cmd string, _ ...string) bool {
 				if cmd == failing {
 					peer.WriteError("temporary failure")
@@ -135,9 +135,9 @@ func TestRefreshFailsIfAnyCommandFails(t *testing.T) {
 				return false
 			})
 
-			require.Error(t, cluster.refreshInstances(ctx))
+			require.Error(t, member.refreshInstances(ctx))
 
-			require.Equal(t, map[string]string{cluster.myInstanceId: "me:1"}, cluster.instances.addrs())
+			require.Equal(t, map[string]string{member.myInstanceId: "me:1"}, member.instances.addrs())
 			require.Equal(t, int64(1), metrics.Count(t, "wsgw.cluster.instances"))
 			require.Equal(t, map[string]int64{"ok": 1, "error": 1}, metrics.ByTag(t, "wsgw.cluster.refreshes", "outcome"))
 		})
@@ -148,21 +148,21 @@ func TestRefreshFailsIfAnyCommandFails(t *testing.T) {
 func TestInstanceHasAHeartbeatFromStartToStop(t *testing.T) {
 	ctx := context.Background()
 	store := miniredis.RunT(t)
-	peer := newTestInstance(t, store, "b:1")
+	peer := newTestMemberAt(t, store, "b:1")
 	require.NoError(t, peer.refreshInstances(ctx))
-	cluster := newTestInstance(t, store, "a:1")
+	member := newTestMemberAt(t, store, "a:1")
 
-	require.NoError(t, cluster.Start(ctx))
-	require.Equal(t, map[string]string{cluster.myInstanceId: "a:1", peer.myInstanceId: "b:1"}, cluster.instances.addrs())
-	requireMembers(t, store, cluster.myInstanceId, peer.myInstanceId)
+	require.NoError(t, member.Start(ctx))
+	require.Equal(t, map[string]string{member.myInstanceId: "a:1", peer.myInstanceId: "b:1"}, member.instances.addrs())
+	requireMembers(t, store, member.myInstanceId, peer.myInstanceId)
 
-	cluster.Stop(ctx)
-	require.False(t, store.Exists(keyHeartbeat+cluster.myInstanceId))
+	member.Stop(ctx)
+	require.False(t, store.Exists(keyHeartbeat+member.myInstanceId))
 	requireMembers(t, store, peer.myInstanceId)
 }
 
 func TestInstanceDoesNotStartWithoutItsHeartbeat(t *testing.T) {
-	cluster, store := newTestCluster(t)
+	member, store := newTestMember(t)
 	store.Server().SetPreHook(func(peer *server.Peer, cmd string, _ ...string) bool {
 		if cmd == "SADD" {
 			peer.WriteError("temporary failure")
@@ -171,5 +171,5 @@ func TestInstanceDoesNotStartWithoutItsHeartbeat(t *testing.T) {
 		return false
 	})
 
-	require.Error(t, cluster.Start(context.Background()))
+	require.Error(t, member.Start(context.Background()))
 }
