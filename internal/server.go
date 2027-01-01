@@ -172,11 +172,13 @@ func createWsgwRequestHandler(configuration config.Config, app *appclient.Client
 
 	rootEngine.POST(
 		fmt.Sprintf("%s/:%s", contract.MessagePath, contract.ConnIdPathParamName),
+		tellInstance(clusterSupport),
 		pushHandler(wsConns, configuration.MaxPushBytes, clusterSupport),
 	)
 
 	rootEngine.POST(
 		fmt.Sprintf("%s/:%s", contract.DisconnectPath, contract.ConnIdPathParamName),
+		tellInstance(clusterSupport),
 		disconnectHandler(wsConns, clusterSupport),
 	)
 

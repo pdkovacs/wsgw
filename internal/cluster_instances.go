@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/valkey-io/valkey-go"
 )
 
 // The instances of the cluster: their records in Valkey, and each instance's copy of them in memory.
@@ -70,6 +71,26 @@ func (k *knownInstances) readFailed() {
 	}
 }
 
+// addr returns the instance's address, and whether the instance is known.
+func (k *knownInstances) addr(runId string) (string, bool) {
+	k.mux.Lock()
+	defer k.mux.Unlock()
+	instance, ok := k.byRunId[runId]
+	return instance.addr, ok
+}
+
+func (k *knownInstances) add(runId string, addr string) {
+	k.mux.Lock()
+	defer k.mux.Unlock()
+	k.byRunId[runId] = knownInstance{addr: addr}
+}
+
+func (k *knownInstances) remove(runId string) {
+	k.mux.Lock()
+	defer k.mux.Unlock()
+	delete(k.byRunId, runId)
+}
+
 // addrs returns the addresses of the instances by their run ids.
 func (k *knownInstances) addrs() map[string]string {
 	k.mux.Lock()
@@ -79,6 +100,49 @@ func (k *knownInstances) addrs() map[string]string {
 		addrs[runId] = instance.addr
 	}
 	return addrs
+}
+
+// addrOf returns the address of the instance. It only asks Valkey if the instance isn't known: that is normal for one that
+// has just started, since the app can push to its first connections before the next refresh. The error is errOwnerNotFound
+// if there is no such instance, and another one if Valkey couldn't be asked.
+func (c *ClusterSupport) addrOf(ctx context.Context, runId string) (string, error) {
+	if addr, ok := c.instances.addr(runId); ok {
+		return addr, nil
+	}
+	addr, err := c.readRecord(ctx, runId)
+	if valkey.IsValkeyNil(err) {
+		return "", errOwnerNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the record of instance %s: %w", runId, err)
+	}
+	c.instances.add(runId, addr)
+	return addr, nil
+}
+
+// forgetIfGone is for an instance that can't be reached. It returns true if the instance has no record any more, either:
+// it is gone, and isn't known from then on. If Valkey can't be asked, the instance may still be there.
+func (c *ClusterSupport) forgetIfGone(ctx context.Context, runId string) bool {
+	_, err := c.readRecord(ctx, runId)
+	switch {
+	case err == nil:
+		return false
+	case valkey.IsValkeyNil(err):
+		c.instances.remove(runId)
+		return true
+	default:
+		if ctx.Err() == nil { // otherwise, it is the app that has given up
+			zerolog.Ctx(ctx).Warn().Err(err).Str("runId", runId).Msg("can't tell whether the unreachable instance is gone")
+		}
+		return false
+	}
+}
+
+// readRecord returns the address in the instance's record. The error is Valkey's null if there is no record.
+func (c *ClusterSupport) readRecord(ctx context.Context, runId string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, valkeyTimeout)
+	defer cancel()
+	return c.client.Do(ctx, c.client.B().Get().Key(keyInstance+runId).Build()).ToString()
 }
 
 func (c *ClusterSupport) refreshLoop(ctx context.Context) {

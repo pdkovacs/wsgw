@@ -2,6 +2,7 @@ package wsgw
 
 import (
 	"context"
+	"strings"
 	"wsgw/internal/contract"
 
 	"github.com/rs/xid"
@@ -18,4 +19,15 @@ const runIdSeparator = "-"
 // opaque as any other.
 func withRunId(runId string, connId contract.ConnectionID) contract.ConnectionID {
 	return contract.ConnectionID(runId+runIdSeparator) + connId
+}
+
+// runIdOf returns the run id in the connection id. It returns false if there is no valid one: no instance has made the id.
+func runIdOf(connId contract.ConnectionID) (string, bool) {
+	runId, _, found := strings.Cut(string(connId), runIdSeparator)
+	return runId, found && isRunId(runId)
+}
+
+func isRunId(s string) bool {
+	_, err := xid.FromString(s)
+	return err == nil
 }

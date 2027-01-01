@@ -127,6 +127,9 @@ A live connection can still get `410`:
   ask it before that, as #19 suggests. Left out until it proves necessary: today, one TTL and a sweep are enough.
 - **Valkey has just come back without the owner's record, and the called instance doesn't have the owner in its copy.** Only
   possible until the owner's next heartbeat, at most 5 s.
+- **The owner can't be reached, just when its record is missing although it is alive**, because Valkey has lost its data, or
+  has just come back. The called instance then takes the owner for dead, even if it has it in its copy. This takes two
+  failures at once, and is only possible until the owner's next heartbeat, too.
 
 Also, `WSGW_INSTANCE_ADDR` has to be the instance's own address, not that of a service in front of several. That is
 so today, but a mistake would now give `410`s.
@@ -177,6 +180,12 @@ Each can be a pull request. The first two change nothing for the app.
 4. Remove the records per connection, the sweeper, the reconciler, the old heartbeat, their settings and metrics. README,
    dashboard. Then call the records per instance what they are, heartbeats, in the code and in Valkey:
    `wsgw:heartbeat:{runId}` instead of `wsgw:instance:{runId}`.
+
+   `ownerId` and `myId` go away with the old records. Then, in a commit of its own, the run id becomes the **instance id**,
+   in the code and in this note (`runId` → `instanceId`, `myRunId` → `myInstanceId` etc.). An instance is one start of the
+   gateway: after a restart, it is a new instance, even at the same address. The name has to be freed first, since it is
+   used for telemetry now: `config.GetInstanceId()` → `GetOtlpServiceInstanceId()`, and `instanceId` in the logs →
+   `serviceInstanceId`. `Config.OtlpServiceInstanceId` is never read, and goes away.
 5. Move the cluster support to a package of its own: [#43](https://github.com/pdkovacs/wsgw/issues/43).
 
 ## Decided
