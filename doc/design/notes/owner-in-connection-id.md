@@ -180,6 +180,12 @@ Each can be a pull request. The first two change nothing for the app.
 4. Remove the records per connection, the sweeper, the reconciler, the old heartbeat, their settings and metrics. README,
    dashboard. Then call the records per instance what they are, heartbeats, in the code and in Valkey:
    `wsgw:heartbeat:{runId}` instead of `wsgw:instance:{runId}`.
+
+   `ownerId` and `myId` go away with the old records. Then, in a commit of its own, the run id becomes the **instance id**,
+   in the code and in this note (`runId` → `instanceId`, `myRunId` → `myInstanceId` etc.). An instance is one start of the
+   gateway: after a restart, it is a new instance, even at the same address. The name has to be freed first, since it is
+   used for telemetry now: `config.GetInstanceId()` → `GetOtlpServiceInstanceId()`, and `instanceId` in the logs →
+   `serviceInstanceId`. `Config.OtlpServiceInstanceId` is never read, and goes away.
 5. Move the cluster support to a package of its own: [#43](https://github.com/pdkovacs/wsgw/issues/43).
 
 ## Decided

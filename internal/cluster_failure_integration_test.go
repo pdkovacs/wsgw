@@ -78,6 +78,12 @@ type mortalInstance struct {
 
 // startMortalInstance adds an instance to the cluster, at the address.
 func (s *clusterFailureTestSuite) startMortalInstance(addr string) *mortalInstance {
+	return s.startMortalInstanceWithTTL(addr, mortalHeartbeatTTL)
+}
+
+// startMortalInstanceWithTTL is for a test that needs more time than mortalHeartbeatTTL until the others notice that the
+// instance is dead.
+func (s *clusterFailureTestSuite) startMortalInstanceWithTTL(addr string, heartbeatTTL time.Duration) *mortalInstance {
 	host, port, err := net.SplitHostPort(addr)
 	s.Require().NoError(err)
 	process := exec.Command(os.Args[0])
@@ -90,7 +96,7 @@ func (s *clusterFailureTestSuite) startMortalInstance(addr string) *mortalInstan
 		"WSGW_VALKEY_URL=redis://"+s.valkey.Addr(),
 		"WSGW_ACK_NEW_CONN_WITH_CONN_ID=true",
 		"WSGW_HEARTBEAT_INTERVAL="+failureSettings.HeartbeatInterval.String(),
-		"WSGW_HEARTBEAT_TTL="+mortalHeartbeatTTL.String(),
+		"WSGW_HEARTBEAT_TTL="+heartbeatTTL.String(),
 		"WSGW_SWEEP_INTERVAL="+failureSettings.SweepInterval.String(),
 		"WSGW_RECONCILE_INTERVAL="+failureSettings.ReconcileInterval.String(),
 	)
@@ -301,7 +307,9 @@ func (s *clusterFailureTestSuite) TestPushesAreDeliveredDuringAndAfterALongOutag
 }
 
 func (s *clusterFailureTestSuite) TestPushesToADeadInstanceFailUntilItsRecordExpires() {
-	dying := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
+	// Long enough for the first push after the kill to find the record.
+	const heartbeatTTL = 5 * time.Second
+	dying := s.startMortalInstanceWithTTL(fmt.Sprintf("127.0.0.1:%d", freePort()), heartbeatTTL)
 	peer := s.instanceAddrs[0]
 	client := s.connectTo(dying.addr)
 	s.Require().Equal(http.StatusNoContent, s.push(peer, client))

@@ -70,7 +70,8 @@ const (
 )
 
 // instanceHeaderKey is the header that tells which run of which instance has answered a push or a disconnect request. The
-// instance that forwarded the request learns from it whether the owner has answered.
+// instance that forwarded the request learns from it whether the owner has answered. It is only meant for the instances:
+// the apps get it as well, because they use the same endpoints, but should ignore it.
 const instanceHeaderKey = "X-WSGW-INSTANCE"
 
 var errOwnerNotFound = errors.New("connection owner not found")

@@ -123,11 +123,19 @@ func (c *ClusterSupport) addrOf(ctx context.Context, runId string) (string, erro
 // forgetIfGone is for an instance that can't be reached. It returns true if the instance has no record any more, either:
 // it is gone, and isn't known from then on. If Valkey can't be asked, the instance may still be there.
 func (c *ClusterSupport) forgetIfGone(ctx context.Context, runId string) bool {
-	if _, err := c.readRecord(ctx, runId); !valkey.IsValkeyNil(err) {
+	_, err := c.readRecord(ctx, runId)
+	switch {
+	case err == nil:
+		return false
+	case valkey.IsValkeyNil(err):
+		c.instances.remove(runId)
+		return true
+	default:
+		if ctx.Err() == nil { // otherwise, it is the app that has given up
+			zerolog.Ctx(ctx).Warn().Err(err).Str("runId", runId).Msg("can't tell whether the unreachable instance is gone")
+		}
 		return false
 	}
-	c.instances.remove(runId)
-	return true
 }
 
 // readRecord returns the address in the instance's record. The error is Valkey's null if there is no record.
