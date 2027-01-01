@@ -31,7 +31,7 @@ func newClusterMetrics() clusterMetrics {
 	return clusterMetrics{
 		forwards:  monitoring.CreateCounter(config.OtelScope, "wsgw.cluster.forwards", "Requests of the app for connections that this instance doesn't have, by path and outcome"),
 		instances: monitoring.CreateGague(config.OtelScope, "wsgw.cluster.instances", "Instances of the cluster that this instance knows, itself included", "{instance}"),
-		refreshes: monitoring.CreateCounter(config.OtelScope, "wsgw.cluster.refreshes", "Rounds of renewing this instance's record in Valkey and reading those of all instances, by outcome"),
+		refreshes: monitoring.CreateCounter(config.OtelScope, "wsgw.cluster.refreshes", "Rounds of renewing this instance's heartbeat in Valkey and reading those of all instances, by outcome"),
 	}
 }
 

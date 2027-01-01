@@ -142,7 +142,7 @@ func TestConnectionOfAPreviousRunAtTheSameAddressHasEnded(t *testing.T) {
 	myAddr := startServer(t, neverCalled(t))
 	cluster := newTestInstance(t, miniredis.RunT(t), myAddr)
 	previousRunId := xid.New().String()
-	cluster.instances.add(previousRunId, myAddr) // its record hasn't expired yet
+	cluster.instances.add(previousRunId, myAddr) // its heartbeat hasn't expired yet
 
 	require.Equal(t, http.StatusGone, pushThrough(context.Background(), cluster, string(withRunId(previousRunId, "c1"))).Code)
 	requireForwarded(t, metrics, forwardConnectionGone, pushConnectionGone)
@@ -171,7 +171,7 @@ func TestPushFailsWhenSomethingElseThanAnInstanceAnswers(t *testing.T) {
 	}
 }
 
-// An owner that can't be reached may be back soon, unless its record has expired, too.
+// An owner that can't be reached may be back soon, unless its heartbeat has expired, too.
 func TestPushWhenTheOwnerIsUnreachable(t *testing.T) {
 	type expectation struct {
 		status     int
@@ -188,12 +188,12 @@ func TestPushWhenTheOwnerIsUnreachable(t *testing.T) {
 		expect  expectation
 	}{
 		{
-			name:    "it has a record",
-			prepare: func(store *miniredis.Miniredis) { _ = store.Set(keyInstance+ownerRunId, "owner:1") },
+			name:    "it has a heartbeat",
+			prepare: func(store *miniredis.Miniredis) { _ = store.Set(keyHeartbeat+ownerRunId, "owner:1") },
 			expect:  mayBeBack,
 		},
 		{
-			name:    "its record has expired",
+			name:    "its heartbeat has expired",
 			prepare: func(*miniredis.Miniredis) {},
 			expect:  isGone,
 		},
@@ -218,7 +218,7 @@ func TestPushWhenTheOwnerIsUnreachable(t *testing.T) {
 	}
 }
 
-// The owner may have delivered the push: whether it has a record doesn't matter.
+// The owner may have delivered the push: whether it has a heartbeat doesn't matter.
 func TestPushFailsWhenTheOwnerDoesNotAnswer(t *testing.T) {
 	for name, answer := range map[string]http.HandlerFunc{
 		"in time": func(_ http.ResponseWriter, r *http.Request) {
@@ -242,12 +242,12 @@ func TestPushFailsWhenTheOwnerDoesNotAnswer(t *testing.T) {
 	}
 }
 
-// The app can push to the first connections of an instance before the others have read its record.
+// The app can push to the first connections of an instance before the others have read its heartbeat.
 func TestOwnerThatIsNotKnownYetIsLookedUp(t *testing.T) {
 	metrics := metricstest.Collect(t)
 	cluster, store := newTestCluster(t)
 	owner := startPeer(t, ownerRunId, answerWith(http.StatusNoContent))
-	require.NoError(t, store.Set(keyInstance+ownerRunId, owner))
+	require.NoError(t, store.Set(keyHeartbeat+ownerRunId, owner))
 	connId := string(withRunId(ownerRunId, "c1"))
 	_, known := cluster.instances.addr(ownerRunId)
 	require.False(t, known)
@@ -259,7 +259,7 @@ func TestOwnerThatIsNotKnownYetIsLookedUp(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, pushThrough(context.Background(), cluster, connId).Code, "the owner is known from now on")
 }
 
-func TestConnectionOfAnUnknownInstanceWithoutARecordIsGone(t *testing.T) {
+func TestConnectionOfAnUnknownInstanceWithoutAHeartbeatIsGone(t *testing.T) {
 	metrics := metricstest.Collect(t)
 	cluster, _ := newTestCluster(t)
 

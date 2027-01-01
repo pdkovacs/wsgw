@@ -14,13 +14,13 @@ import (
 
 const testForgetAfter = 15 * time.Second
 
-func TestInstanceIsForgottenOnceItsRecordHasBeenMissingForLongEnough(t *testing.T) {
+func TestInstanceIsForgottenOnceItsHeartbeatHasBeenMissingForLongEnough(t *testing.T) {
 	start := time.Now()
 	known := newKnownInstances(testForgetAfter)
 	known.update(map[string]string{"run1": "a:1", "run2": "b:1"}, start)
 
 	onlyRun1 := map[string]string{"run1": "a:1"}
-	firstMissing := start.Add(time.Hour) // what counts is when the record was found missing, not when it was last there
+	firstMissing := start.Add(time.Hour) // what counts is when the heartbeat was found missing, not when it was last there
 	known.update(onlyRun1, firstMissing)
 	known.update(onlyRun1, firstMissing.Add(testForgetAfter-1))
 	require.Equal(t, map[string]string{"run1": "a:1", "run2": "b:1"}, known.addrs())
@@ -29,8 +29,8 @@ func TestInstanceIsForgottenOnceItsRecordHasBeenMissingForLongEnough(t *testing.
 	require.Equal(t, onlyRun1, known.addrs())
 }
 
-// Only the time since the record was last there counts, not an earlier time when it was missing.
-func TestMissingTimeIsCountedAnewOnceTheRecordHasBeenBack(t *testing.T) {
+// Only the time since the heartbeat was last there counts, not an earlier time when it was missing.
+func TestMissingTimeIsCountedAnewOnceTheHeartbeatHasBeenBack(t *testing.T) {
 	start := time.Now()
 	known := newKnownInstances(testForgetAfter)
 	all := map[string]string{"run1": "a:1"}
@@ -44,7 +44,7 @@ func TestMissingTimeIsCountedAnewOnceTheRecordHasBeenBack(t *testing.T) {
 	require.Equal(t, all, known.addrs(), "it has only just gone missing again")
 }
 
-// During an outage of Valkey, the records expire, and nobody can renew them. The time of the outage doesn't count.
+// During an outage of Valkey, the heartbeats expire, and nobody can renew them. The time of the outage doesn't count.
 func TestInstancesAreNotForgottenRightAfterAnOutage(t *testing.T) {
 	start := time.Now()
 	known := newKnownInstances(testForgetAfter)
@@ -71,7 +71,7 @@ func TestInstancesGetToKnowEachOther(t *testing.T) {
 
 	require.NoError(t, first.refreshInstances(ctx))
 	require.Equal(t, map[string]string{first.myRunId: "a:1"}, first.instances.addrs())
-	require.Equal(t, config.DefaultClusterSettings.HeartbeatTTL, store.TTL(keyInstance+first.myRunId))
+	require.Equal(t, config.DefaultClusterSettings.HeartbeatTTL, store.TTL(keyHeartbeat+first.myRunId))
 
 	require.NoError(t, second.refreshInstances(ctx))
 	require.NoError(t, first.refreshInstances(ctx))
@@ -83,8 +83,8 @@ func TestInstancesGetToKnowEachOther(t *testing.T) {
 	require.Equal(t, map[string]int64{"ok": 3}, metrics.ByTag(t, "wsgw.cluster.refreshes", "outcome"))
 }
 
-// An instance that is back at the same address is another one. The peers know both, until the record of the previous run
-// has been missing for long enough.
+// An instance that is back at the same address is another one. The peers know both, until the heartbeat of the previous
+// run has been missing for long enough.
 func TestRestartedInstanceIsAnotherOne(t *testing.T) {
 	ctx := context.Background()
 	store := miniredis.RunT(t)
@@ -97,7 +97,7 @@ func TestRestartedInstanceIsAnotherOne(t *testing.T) {
 	require.Equal(t, map[string]string{previous.myRunId: "a:1", restarted.myRunId: "a:1"}, restarted.instances.addrs())
 }
 
-func TestInstanceWithoutARecordIsRemovedFromTheSetUntilItIsBack(t *testing.T) {
+func TestInstanceWithoutAHeartbeatIsRemovedFromTheSetUntilItIsBack(t *testing.T) {
 	ctx := context.Background()
 	store := miniredis.RunT(t)
 	silent := newTestInstance(t, store, "a:1")
@@ -145,7 +145,7 @@ func TestRefreshFailsIfAnyCommandFails(t *testing.T) {
 }
 
 // The instance is in the cluster from before it accepts connections until its connections have ended.
-func TestInstanceHasARecordFromStartToStop(t *testing.T) {
+func TestInstanceHasAHeartbeatFromStartToStop(t *testing.T) {
 	ctx := context.Background()
 	store := miniredis.RunT(t)
 	peer := newTestInstance(t, store, "b:1")
@@ -157,11 +157,11 @@ func TestInstanceHasARecordFromStartToStop(t *testing.T) {
 	requireMembers(t, store, cluster.myRunId, peer.myRunId)
 
 	cluster.Stop(ctx)
-	require.False(t, store.Exists(keyInstance+cluster.myRunId))
+	require.False(t, store.Exists(keyHeartbeat+cluster.myRunId))
 	requireMembers(t, store, peer.myRunId)
 }
 
-func TestInstanceDoesNotStartWithoutItsRecord(t *testing.T) {
+func TestInstanceDoesNotStartWithoutItsHeartbeat(t *testing.T) {
 	cluster, store := newTestCluster(t)
 	store.Server().SetPreHook(func(peer *server.Peer, cmd string, _ ...string) bool {
 		if cmd == "SADD" {

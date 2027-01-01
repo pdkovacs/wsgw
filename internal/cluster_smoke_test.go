@@ -37,9 +37,9 @@ func TestMiniredisAcceptsClusterCommands(t *testing.T) {
 		t.Fatalf("GET: %q, %v", v, err)
 	}
 
-	// SET with a TTL and SADD like exchangeRecords.
+	// SET with a TTL and SADD like exchangeHeartbeats.
 	cmds := valkey.Commands{
-		c.B().Set().Key("instance:run1").Value("1.2.3.4:8080").PxMilliseconds(15000).Build(),
+		c.B().Set().Key("heartbeat:run1").Value("1.2.3.4:8080").PxMilliseconds(15000).Build(),
 		c.B().Sadd().Key("instances").Member("run1").Build(),
 	}
 	for i, resp := range c.DoMulti(ctx, cmds...) {
@@ -48,15 +48,15 @@ func TestMiniredisAcceptsClusterCommands(t *testing.T) {
 		}
 	}
 
-	// SMEMBERS and MGET like exchangeRecords. A missing record is null.
+	// SMEMBERS and MGET like exchangeHeartbeats. A missing heartbeat is null.
 	if members, err := c.Do(ctx, c.B().Smembers().Key("instances").Build()).AsStrSlice(); err != nil || len(members) != 1 {
 		t.Fatalf("SMEMBERS: %v, %v", members, err)
 	}
-	if values, err := c.Do(ctx, c.B().Mget().Key("instance:run1", "instance:run2").Build()).ToArray(); err != nil || len(values) != 2 || !values[1].IsNil() {
+	if values, err := c.Do(ctx, c.B().Mget().Key("heartbeat:run1", "heartbeat:run2").Build()).ToArray(); err != nil || len(values) != 2 || !values[1].IsNil() {
 		t.Fatalf("MGET: %v, %v", values, err)
 	}
 
-	// SREM like exchangeRecords and removeRecord.
+	// SREM like exchangeHeartbeats and removeHeartbeat.
 	if err := c.Do(ctx, c.B().Srem().Key("instances").Member("run1").Build()).Error(); err != nil {
 		t.Fatalf("SREM: %v", err)
 	}

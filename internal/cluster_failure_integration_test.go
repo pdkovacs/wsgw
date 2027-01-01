@@ -21,8 +21,8 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
-// failureSettings make the instances notice things quickly. The TTL of the records is long, so that an instance isn't taken
-// for dead when Valkey is unavailable for a few seconds.
+// failureSettings make the instances notice things quickly. The TTL of the heartbeats is long, so that an instance
+// isn't taken for dead when Valkey is unavailable for a few seconds.
 var failureSettings = config.ClusterSettings{
 	HeartbeatInterval: 100 * time.Millisecond,
 	HeartbeatTTL:      time.Minute,
@@ -198,8 +198,8 @@ func (s *clusterFailureTestSuite) TestPushesAreDeliveredWhenValkeyLosesItsData()
 	s.requireDelivered(s.instanceAddrs[1], client, time.Second)
 }
 
-// During the outage, the records of both instances expire. Afterwards, the one that is called must not take the other one
-// for dead, before that has renewed its record.
+// During the outage, the heartbeats of both instances expire. Afterwards, the one that is called must not take the
+// other one for dead, before that has renewed its heartbeat.
 func (s *clusterFailureTestSuite) TestPushesAreDeliveredDuringAndAfterALongOutageOfValkey() {
 	owner := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
 	peer := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
@@ -211,8 +211,8 @@ func (s *clusterFailureTestSuite) TestPushesAreDeliveredDuringAndAfterALongOutag
 	s.requireDelivered(peer.addr, client, 3*mortalHeartbeatTTL)
 }
 
-func (s *clusterFailureTestSuite) TestPushesToADeadInstanceFailUntilItsRecordExpires() {
-	// Long enough for the first push after the kill to find the record.
+func (s *clusterFailureTestSuite) TestPushesToADeadInstanceFailUntilItsHeartbeatExpires() {
+	// Long enough for the first push after the kill to find the heartbeat.
 	const heartbeatTTL = 5 * time.Second
 	dying := s.startMortalInstanceWithTTL(fmt.Sprintf("127.0.0.1:%d", freePort()), heartbeatTTL)
 	peer := s.instanceAddrs[0]
@@ -231,7 +231,7 @@ func (s *clusterFailureTestSuite) TestPushesToADeadInstanceFailUntilItsRecordExp
 	s.Zero(s.timesNotified(client), "a dead instance's connections end without a notification")
 }
 
-// The app needn't wait for the record of the crashed run to expire.
+// The app needn't wait for the heartbeat of the crashed run to expire.
 func (s *clusterFailureTestSuite) TestConnectionsOfACrashedInstanceAreGoneAsSoonAsItIsBack() {
 	crashing := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
 	peer := s.instanceAddrs[0]
@@ -274,7 +274,7 @@ func (s *clusterFailureTestSuite) TestInstancesStayKnownWhenValkeyFailsOrLosesIt
 	s.valkey.Resume()
 	s.valkey.FlushAll()
 	for runId := range before {
-		s.eventually(func() bool { return s.valkey.Exists("wsgw:instance:" + runId) }, "the record hasn't been renewed")
+		s.eventually(func() bool { return s.valkey.Exists("wsgw:heartbeat:" + runId) }, "the heartbeat hasn't been renewed")
 	}
 	for i := range s.wsGateways {
 		s.Equal(before, s.knownBy(i))

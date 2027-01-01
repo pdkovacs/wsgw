@@ -246,15 +246,15 @@ With `WSGW_VALKEY_URL` set, several wsgw instances can serve one backend, and th
 
 - A connection's id tells which instance has it. An instance that gets a `POST /message/{id}` or `POST /disconnect/{id}` for another one's connection forwards it there, and passes on the answer. To the backend, the id is opaque.
 - `502` can then also mean that the instance with the connection couldn't be reached. `500` can mean that the called instance doesn't know that instance yet, and couldn't ask Valkey.
-- Each instance keeps a record with its address in Valkey, which it renews as its heartbeat, and a copy of all records in memory. Calls are therefore still forwarded while Valkey is unavailable, or after it has lost its data.
-- When an instance dies, its record expires within 15 seconds (`WSGW_HEARTBEAT_TTL`). Until then, a call for one of its connections gets `502`, and from then on `410`. The backend isn't notified: see [Lost connections](#lost-connections).
+- Each instance renews a heartbeat in Valkey, which contains its address, and keeps a copy of all instances' heartbeats in memory. Calls are therefore still forwarded while Valkey is unavailable, or after it has lost its data.
+- When an instance dies, its heartbeat expires within 15 seconds (`WSGW_HEARTBEAT_TTL`). Until then, a call for one of its connections gets `502`, and from then on `410`. The backend isn't notified: see [Lost connections](#lost-connections).
 - `WSGW_INSTANCE_ADDR` has to be the instance's own address, not that of a service in front of several ones. Otherwise, the backend can get `410` for live connections.
 - Settings and limits apply per instance.
 
 To watch:
 
-- `wsgw_cluster_instances`: how many instances an instance knows, itself included. It should be the same for all of them. An instance that has died is included until its record has been missing for `WSGW_HEARTBEAT_TTL`, or until a call can't be forwarded to it after its record has expired.
-- `wsgw_cluster_refreshes_total`, by `outcome` (`ok` or `error`): how often an instance has renewed its record and read those of the others, once per `WSGW_HEARTBEAT_INTERVAL`. An `error` means that Valkey couldn't be reached or didn't answer in time: the instance goes on with the records that it has.
+- `wsgw_cluster_instances`: how many instances an instance knows, itself included. It should be the same for all of them. An instance that has died is included until its heartbeat has been missing for `WSGW_HEARTBEAT_TTL`, or until a call can't be forwarded to it after its heartbeat has expired.
+- `wsgw_cluster_refreshes_total`, by `outcome` (`ok` or `error`): how often an instance has renewed its heartbeat and read those of the others, once per `WSGW_HEARTBEAT_INTERVAL`. An `error` means that Valkey couldn't be reached or didn't answer in time: the instance goes on with its copy.
 - `wsgw_cluster_forwards_total`, by `path` (`/message` or `/disconnect`) and `outcome`: calls for connections that the called instance doesn't have.
   - `answered`: the instance with the connection answered, whatever its answer was.
   - `gone`: no instance has the connection.

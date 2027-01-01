@@ -331,8 +331,8 @@ func pushHandler(ws *wsConnections, maxPushBytes int, clusterSupport *ClusterSup
 func answerFromOwner(g *gin.Context, answer peerAnswer, err error) {
 	switch {
 	case errors.Is(err, errForwardFailed):
-		// The owner is unreachable, but may still be there: the app can try again, and gets 410 once the owner's record has
-		// expired.
+		// The owner is unreachable, but may still be there: the app can try again, and gets 410 once the owner's
+		// heartbeat has expired.
 		g.AbortWithStatus(http.StatusBadGateway)
 	case err != nil:
 		g.AbortWithStatus(http.StatusInternalServerError)

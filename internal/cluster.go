@@ -26,8 +26,8 @@ import (
 
 // Valkey key layout
 //
-//   wsgw:instance:{runId}   STRING host:port (TTL)   — an instance's address, and its liveness
-//   wsgw:instances          SET    runId             — which instances to read
+//   wsgw:heartbeat:{runId}   STRING host:port (TTL)   — an instance's address, and its liveness
+//   wsgw:instances           SET    runId             — which instances to read
 //
 // There is nothing about the connections: a connection's id tells which instance has it. See cluster_instances.go.
 //
@@ -38,7 +38,7 @@ import (
 
 const keyPrefix = "wsgw:"
 
-// How often the instances renew their records is a setting: see config.ClusterSettings.
+// How often the instances renew their heartbeats is a setting: see config.ClusterSettings.
 const (
 	// valkeyTimeout bounds the Valkey commands that the app waits for, and a round of refreshing the instances.
 	valkeyTimeout = 2 * time.Second
@@ -59,7 +59,7 @@ var errForwardFailed = errors.New("failed to forward to connection owner")
 // ClusterSupport is the cluster-mode glue. When the configured Valkey URL is empty,
 // NewClusterSupport returns nil and the surrounding code falls back to single-instance
 // behaviour. Otherwise, Start launches the goroutine that refreshes the instances; Stop tears it down and removes this
-// instance's record.
+// instance's heartbeat.
 type ClusterSupport struct {
 	client valkey.Client
 	// myRunId identifies this run of this instance. It is part of the ids of the connections.
@@ -108,13 +108,13 @@ func NewClusterSupport(conf config.Config) *ClusterSupport {
 	}
 	client, err := valkeyotel.NewClient(valkey.ClientOption{
 		InitAddress: []string{parsedURL.Host},
-		// We use Valkey for cluster coordination state (the instances' records),
+		// We use Valkey for cluster coordination state (the instances' heartbeats),
 		// not as a cache. Client-side caching adds CLIENT TRACKING traffic for no
 		// payoff and complicates testing against alternative servers (e.g. miniredis).
 		DisableCache: true,
 		// We talk to a single Valkey instance, not a Redis Cluster. Disabling cluster
 		// autodetection matches the current single-Valkey deployment in
-		// deploy/k8s/valkey-deployment.yaml. One MGET reads the records of all instances,
+		// deploy/k8s/valkey-deployment.yaml. One MGET reads the heartbeats of all instances,
 		// which would be in different slots of a cluster.
 		ForceSingleClient: true,
 	})
@@ -165,17 +165,18 @@ func (c *ClusterSupport) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop ends the refreshing of the instances, removes this instance's record (so that a peer that can't reach us knows that
-// we are gone), and closes the Valkey client. To be called when the connections have ended: until then, the peers need the record.
+// Stop ends the refreshing of the instances, removes this instance's heartbeat (so that a peer that can't reach us
+// knows that we are gone), and closes the Valkey client. To be called when the connections have ended: until then, the
+// peers need the heartbeat.
 func (c *ClusterSupport) Stop(ctx context.Context) {
 	c.stopRefreshing()
 	c.wg.Wait()
 
 	// Best-effort: announce departure. If Valkey is already unreachable on shutdown, the
-	// TTL will clear the record on its own, and a peer the member.
+	// TTL will clear the heartbeat on its own, and a peer the member.
 	delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), valkeyTimeout)
 	defer cancel()
-	c.removeRecord(delCtx)
+	c.removeHeartbeat(delCtx)
 
 	c.client.Close()
 }

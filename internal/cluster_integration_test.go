@@ -118,7 +118,7 @@ func (s *clusterSupportTestSuite) TestConnectionIdTellsTheOwner() {
 		s.Equal(string(createdId), rest)
 		_, err = xid.FromString(runId)
 		s.NoError(err)
-		ownerAddr, err := s.valkey.Get("wsgw:instance:" + runId)
+		ownerAddr, err := s.valkey.Get("wsgw:heartbeat:" + runId)
 		s.NoError(err)
 		s.Equal(addr, ownerAddr)
 		runIds[runId] = struct{}{}
