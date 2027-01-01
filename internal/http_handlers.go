@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 	"wsgw/internal/appclient"
+	"wsgw/internal/cluster"
 	"wsgw/internal/config"
 	"wsgw/internal/contract"
 	"wsgw/pkgs/congestion"
@@ -83,7 +84,7 @@ func connectHandler(
 	loadBalancerAddress string,
 	createConnectionId func(ctx context.Context) contract.ConnectionID,
 	ackWithNewConnId bool,
-	clusterSupport *ClusterSupport,
+	clusterMember *cluster.Member,
 ) gin.HandlerFunc {
 	return func(g *gin.Context) {
 		requestContext := g.Request.Context()
@@ -102,8 +103,8 @@ func connectHandler(
 		// In the registry before the app learns of the id, so that a push for it waits for the WebSocket instead of
 		// finding nothing.
 		connId := createConnectionId(requestContext)
-		if clusterSupport != nil {
-			connId = withInstanceId(clusterSupport.myInstanceId, connId)
+		if clusterMember != nil {
+			connId = clusterMember.ConnectionID(connId)
 		}
 		zerolog.Ctx(requestContext).Debug().Str(contract.ConnectionIDKey, string(connId)).Msg("connectionId created")
 		conn, stoppingErr := ws.register(connId)
@@ -209,16 +210,16 @@ func connectHandler(
 	}
 }
 
-// tellInstance adds the id of this instance to the answers in cluster mode. See instanceHeaderKey.
-func tellInstance(clusterSupport *ClusterSupport) gin.HandlerFunc {
+// tellInstance adds the id of this instance to the answers in cluster mode.
+func tellInstance(clusterMember *cluster.Member) gin.HandlerFunc {
 	return func(g *gin.Context) {
-		if clusterSupport != nil {
-			g.Header(instanceHeaderKey, clusterSupport.myInstanceId)
+		if clusterMember != nil {
+			clusterMember.TellInstance(g.Writer.Header())
 		}
 	}
 }
 
-func pushHandler(ws *wsConnections, maxPushBytes int, clusterSupport *ClusterSupport) gin.HandlerFunc {
+func pushHandler(ws *wsConnections, maxPushBytes int, clusterMember *cluster.Member) gin.HandlerFunc {
 	return func(g *gin.Context) {
 		logger := zerolog.Ctx(g.Request.Context()).With().Logger()
 		logger.Debug().Msg("BEGIN")
@@ -267,10 +268,10 @@ func pushHandler(ws *wsConnections, maxPushBytes int, clusterSupport *ClusterSup
 
 		bodyAsString := string(requestBody)
 
-		if clusterSupport != nil && !ws.has(contract.ConnectionID(connectionIdStr)) {
+		if clusterMember != nil && !ws.has(contract.ConnectionID(connectionIdStr)) {
 			span.AddEvent("forwarding")
-			answer, errForward := clusterSupport.forwardPush(requestContext, contract.ConnectionID(connectionIdStr), bodyAsString)
-			if errors.Is(errForward, errOwnerNotFound) {
+			answer, errForward := clusterMember.ForwardPush(requestContext, contract.ConnectionID(connectionIdStr), bodyAsString)
+			if errors.Is(errForward, cluster.ErrOwnerNotFound) {
 				logger.Info().Msg("ws connection not found in cluster")
 				ws.countPush(requestContext, pushConnectionGone)
 				g.AbortWithStatus(http.StatusGone)
@@ -328,19 +329,19 @@ func pushHandler(ws *wsConnections, maxPushBytes int, clusterSupport *ClusterSup
 }
 
 // answerFromOwner answers the app's request with what the instance that owns the connection answered to it.
-func answerFromOwner(g *gin.Context, answer peerAnswer, err error) {
+func answerFromOwner(g *gin.Context, answer cluster.Answer, err error) {
 	switch {
-	case errors.Is(err, errForwardFailed):
+	case errors.Is(err, cluster.ErrForwardFailed):
 		// The owner is unreachable, but may still be there: the app can try again, and gets 410 once the owner's
 		// heartbeat has expired.
 		g.AbortWithStatus(http.StatusBadGateway)
 	case err != nil:
 		g.AbortWithStatus(http.StatusInternalServerError)
 	default:
-		if answer.retryAfter != "" {
-			g.Header("Retry-After", answer.retryAfter)
+		if answer.RetryAfter != "" {
+			g.Header("Retry-After", answer.RetryAfter)
 		}
-		g.Status(answer.status)
+		g.Status(answer.Status)
 	}
 }
 
@@ -352,7 +353,7 @@ func retryAfterSeconds(d time.Duration) string {
 // disconnectHandler closes a connection on the app's request. The WebSocket is closed normally, and the app is notified
 // at POST /ws/disconnected/{connectionId}, as when the client closes it. The answer is 204 whether the connection was
 // found or not: either way, it doesn't exist any more, or won't for long.
-func disconnectHandler(ws *wsConnections, clusterSupport *ClusterSupport) gin.HandlerFunc {
+func disconnectHandler(ws *wsConnections, clusterMember *cluster.Member) gin.HandlerFunc {
 	return func(g *gin.Context) {
 		connectionIdStr := g.Param(contract.ConnIdPathParamName)
 		logger := zerolog.Ctx(g.Request.Context()).With().Str(contract.ConnectionIDKey, connectionIdStr).Logger()
@@ -365,9 +366,9 @@ func disconnectHandler(ws *wsConnections, clusterSupport *ClusterSupport) gin.Ha
 
 		if ws.disconnect(contract.ConnectionID(connectionIdStr)) {
 			logger.Debug().Msg("closing the connection on the app's request")
-		} else if clusterSupport != nil {
-			answer, err := clusterSupport.forwardDisconnect(g.Request.Context(), contract.ConnectionID(connectionIdStr))
-			if !errors.Is(err, errOwnerNotFound) {
+		} else if clusterMember != nil {
+			answer, err := clusterMember.ForwardDisconnect(g.Request.Context(), contract.ConnectionID(connectionIdStr))
+			if !errors.Is(err, cluster.ErrOwnerNotFound) {
 				answerFromOwner(g, answer, err)
 				return
 			}

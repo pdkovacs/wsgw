@@ -19,17 +19,14 @@ func NewHandler(configuration config.Config, httpClient *http.Client, createConn
 // RunGatewayEnvVar is for starting the test binary as a gateway. See TestMain.
 const RunGatewayEnvVar = runGatewayEnvVar
 
-// InstanceIdSeparator is between the instance id and the rest of a connection id.
-const InstanceIdSeparator = instanceIdSeparator
-
 // WithInstanceId returns the id of the connection for which createConnectionId returns connId. The server is in
 // cluster mode.
 func (s *Server) WithInstanceId(connId contract.ConnectionID) contract.ConnectionID {
-	return withInstanceId(s.clusterSupport.myInstanceId, connId)
+	return s.clusterMember.ConnectionID(connId)
 }
 
 // KnownInstances returns the addresses of the instances that the server knows, by their ids. The server is in cluster
 // mode.
-func (s *Server) KnownInstances() map[string]string { return s.clusterSupport.instances.addrs() }
+func (s *Server) KnownInstances() map[string]string { return s.clusterMember.KnownInstances() }
 
 func (s *Server) Stop(ctx context.Context) error { return s.stop(ctx) }

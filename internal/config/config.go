@@ -28,7 +28,7 @@ type Config struct {
 	AckNewConnWithConnId bool
 	LoadBalancerAddress  string // TODO: remove this
 	// InstanceAddr is the host:port other cluster members use to reach this instance
-	// over HTTP, to forward requests. When it is empty, NewClusterSupport composes it from
+	// over HTTP, to forward requests. When it is empty, cluster.NewMember composes it from
 	// WSGW_INSTANCE_IPADDRESS + WSGW_SERVER_PORT.
 	InstanceAddr string
 	// ValkeyURL turns cluster mode on. When it is empty, the gateway runs as a single instance.

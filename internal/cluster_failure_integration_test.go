@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"strings"
 	"testing"
 	"time"
 	wsgw "wsgw/internal"
+	"wsgw/internal/cluster"
 	"wsgw/internal/config"
 	"wsgw/internal/contract"
 	"wsgw/pkgs/logging"
@@ -254,7 +254,7 @@ func (s *clusterFailureTestSuite) knownBy(i int) map[string]string {
 func (s *clusterFailureTestSuite) TestInstancesKnowEachOther() {
 	mortal := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
 	client := s.connectTo(mortal.addr)
-	instanceId, _, _ := strings.Cut(string(client.connectionId), wsgw.InstanceIdSeparator)
+	instanceId, _ := cluster.InstanceIdOf(client.connectionId)
 
 	for i := range s.wsGateways {
 		s.eventually(func() bool { return len(s.knownBy(i)) == numClusterInstances+1 }, "an instance isn't known")
