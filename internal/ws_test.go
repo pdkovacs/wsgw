@@ -13,6 +13,7 @@ import (
 	"wsgw/internal/appclient"
 	"wsgw/internal/config"
 	"wsgw/internal/contract"
+	"wsgw/test/metricstest"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -104,8 +105,13 @@ func newTestEngine(ws *wsConnections) *gin.Engine {
 }
 
 func post(engine *gin.Engine, path string) *httptest.ResponseRecorder {
+	return postWith(context.Background(), engine, path)
+}
+
+// postWith posts as an app that gives up when ctx is canceled.
+func postWith(ctx context.Context, engine *gin.Engine, path string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
-	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, path, strings.NewReader("hello")))
+	engine.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader("hello")))
 	return recorder
 }
 
@@ -115,8 +121,12 @@ func pushPath(connId contract.ConnectionID) string {
 
 // postInBackground pushes without waiting for the answer, which the returned channel gets.
 func postInBackground(engine *gin.Engine, path string) <-chan *httptest.ResponseRecorder {
+	return postInBackgroundWith(context.Background(), engine, path)
+}
+
+func postInBackgroundWith(ctx context.Context, engine *gin.Engine, path string) <-chan *httptest.ResponseRecorder {
 	answer := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answer <- post(engine, path) }()
+	go func() { answer <- postWith(ctx, engine, path) }()
 	return answer
 }
 
@@ -137,6 +147,7 @@ func waitUntilHeld(t *testing.T, conn *connection) {
 
 // A push is answered once it is written to the client.
 func TestPushIsWrittenBeforeTheAnswer(t *testing.T) {
+	metrics := metricstest.Collect(t)
 	ws := newTestConnections(testSettings)
 	client := newFakeClient()
 	startConnection(t, ws, "conn", client)
@@ -148,10 +159,12 @@ func TestPushIsWrittenBeforeTheAnswer(t *testing.T) {
 	default:
 		t.Fatal("answered before the message was written")
 	}
+	requirePushCounted(t, metrics, pushDelivered)
 }
 
 // A push that doesn't get the send lock within the send-lock timeout is refused with 429.
 func TestPushWaitingTooLongForTheSendLock(t *testing.T) {
+	metrics := metricstest.Collect(t)
 	ws := newTestConnections(testSettings)
 	conn, _ := startConnection(t, ws, "conn", stalled(t))
 	engine := newTestEngine(ws)
@@ -163,11 +176,13 @@ func TestPushWaitingTooLongForTheSendLock(t *testing.T) {
 	answer := post(engine, pushPath("conn"))
 	require.Equal(t, http.StatusTooManyRequests, answer.Code)
 	require.GreaterOrEqual(t, time.Since(start), testSettings.SendLockTimeout)
+	requirePushCounted(t, metrics, pushTimedOutOnSendLock) // the other one is still being written
 }
 
 // Once there are more send-lock timeouts than the threshold, the pushes to the connection are refused with 503 and a
 // jittered Retry-After, at once, while the hold-down lasts.
 func TestBreakerShedsThePushesToAConnection(t *testing.T) {
+	metrics := metricstest.Collect(t)
 	ws := newTestConnections(testSettings)
 	conn, _ := startConnection(t, ws, "conn", stalled(t))
 	engine := newTestEngine(ws)
@@ -187,6 +202,10 @@ func TestBreakerShedsThePushesToAConnection(t *testing.T) {
 	holdDown := int(testSettings.SendLockTimeoutPreemptHoldDown.Seconds())
 	require.GreaterOrEqual(t, retryAfter, holdDown/2)
 	require.LessOrEqual(t, retryAfter, holdDown)
+	require.Equal(t, map[string]int64{
+		string(pushTimedOutOnSendLock): int64(testSettings.SendLockTimeoutsPreemptThreshold + 1),
+		string(pushShed):               1,
+	}, metrics.ByTag(t, "wsgw.push.attempts", "outcome"))
 }
 
 // The breaker is per connection: a stalled client costs only the pushes addressed to it.
@@ -234,6 +253,7 @@ func TestPushWaitsForTheConnectionToOpen(t *testing.T) {
 // A push that waits longer than the registration-wait timeout gets 410, and so do the later ones. The connection is
 // flagged: when the WebSocket is accepted at last, the connection can't be opened, so that it is closed with 1013.
 func TestPushGivesUpWaitingForTheConnectionToOpen(t *testing.T) {
+	metrics := metricstest.Collect(t)
 	settings := testSettings
 	settings.RegistrationWaitTimeout = 50 * time.Millisecond
 	ws := newTestConnections(settings)
@@ -245,12 +265,14 @@ func TestPushGivesUpWaitingForTheConnectionToOpen(t *testing.T) {
 	start := time.Now()
 	require.Equal(t, http.StatusGone, post(engine, pushPath("conn")).Code)
 	require.Less(t, time.Since(start), settings.RegistrationWaitTimeout, "a flagged connection is refused at once")
+	require.Equal(t, map[string]int64{string(pushConnectionGone): 2}, metrics.ByTag(t, "wsgw.push.attempts", "outcome"))
 
 	require.ErrorIs(t, ws.open(context.Background(), conn, newFakeClient()), errOpenedTooLate)
 }
 
 // A push waiting for a connection that the app refuses, or whose WebSocket can't be accepted, gets 410.
 func TestPushToAConnectionRemovedBeforeItOpens(t *testing.T) {
+	metrics := metricstest.Collect(t)
 	ws := newTestConnections(testSettings)
 	conn, err := ws.register("conn")
 	require.NoError(t, err)
@@ -260,18 +282,22 @@ func TestPushToAConnectionRemovedBeforeItOpens(t *testing.T) {
 	ws.remove(conn)
 
 	require.Equal(t, http.StatusGone, receive(t, answer).Code)
+	requirePushCounted(t, metrics, pushConnectionGone)
 	_, found := ws.getConnection("conn")
 	require.False(t, found)
 }
 
 func TestPushToAnUnknownConnection(t *testing.T) {
+	metrics := metricstest.Collect(t)
 	engine := newTestEngine(newTestConnections(testSettings))
 
 	require.Equal(t, http.StatusGone, post(engine, pushPath("unknown")).Code)
+	requirePushCounted(t, metrics, pushConnectionGone)
 }
 
 // A push whose write fails gets 502, and the connection is closed.
 func TestPushFailingToWrite(t *testing.T) {
+	metrics := metricstest.Collect(t)
 	ws := newTestConnections(testSettings)
 	client := newFakeClient()
 	client.writeErr = errors.New("broken pipe")
@@ -279,6 +305,53 @@ func TestPushFailingToWrite(t *testing.T) {
 
 	require.Equal(t, http.StatusBadGateway, post(newTestEngine(ws), pushPath("conn")).Code)
 	require.NoError(t, receive(t, result))
+	requirePushCounted(t, metrics, pushWriteFailed)
+}
+
+// The error is also that of a context then, but not because the app stopped waiting.
+func TestPushIsCountedAsWriteErrorWhenTheWriteTimesOut(t *testing.T) {
+	metrics := metricstest.Collect(t)
+	ws := newTestConnections(testSettings)
+	ws.clientWriteTimeout = 20 * time.Millisecond
+	startConnection(t, ws, "conn", stalled(t))
+
+	require.Equal(t, http.StatusBadGateway, post(newTestEngine(ws), pushPath("conn")).Code)
+	requirePushCounted(t, metrics, pushWriteFailed)
+}
+
+func TestPushIsCountedAsCanceledWhenTheAppGivesUpBeforeTheConnectionOpens(t *testing.T) {
+	metrics := metricstest.Collect(t)
+	ws := newTestConnections(testSettings)
+	conn, err := ws.register("conn")
+	require.NoError(t, err)
+
+	// The app pushes, and gives up while the push waits for the connection to open.
+	appCtx, appGivesUp := context.WithCancel(context.Background())
+	answer := postInBackgroundWith(appCtx, newTestEngine(ws), pushPath("conn"))
+	waitUntilPushWaits(t, conn)
+	appGivesUp()
+
+	receive(t, answer)
+	requirePushCounted(t, metrics, pushCanceled)
+}
+
+func TestPushIsCountedAsCanceledWhenTheAppGivesUpBeforeThePreviousPushIsWritten(t *testing.T) {
+	metrics := metricstest.Collect(t)
+	settings := testSettings
+	settings.SendLockTimeout = 10 * time.Second // the app gives up long before
+	ws := newTestConnections(settings)
+	conn, _ := startConnection(t, ws, "conn", stalled(t))
+	engine := newTestEngine(ws)
+	postInBackground(engine, pushPath("conn"))
+	waitUntilHeld(t, conn)
+
+	// The app pushes again, and gives up. It doesn't matter whether the push waits for the send lock by then.
+	appCtx, appGivesUp := context.WithCancel(context.Background())
+	answer := postInBackgroundWith(appCtx, engine, pushPath("conn"))
+	appGivesUp()
+
+	receive(t, answer)
+	requirePushCounted(t, metrics, pushCanceled) // the previous one is still being written
 }
 
 // The app's disconnect request ends the connection's loop without an error, so that the WebSocket is closed normally.

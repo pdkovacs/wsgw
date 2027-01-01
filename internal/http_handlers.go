@@ -220,6 +220,7 @@ func tellInstance(clusterMember *cluster.Member) gin.HandlerFunc {
 }
 
 func pushHandler(ws *wsConnections, maxPushBytes int, clusterMember *cluster.Member) gin.HandlerFunc {
+	pushes := newPushCounter()
 	return func(g *gin.Context) {
 		logger := zerolog.Ctx(g.Request.Context()).With().Logger()
 		logger.Debug().Msg("BEGIN")
@@ -271,19 +272,11 @@ func pushHandler(ws *wsConnections, maxPushBytes int, clusterMember *cluster.Mem
 		if clusterMember != nil && !ws.has(contract.ConnectionID(connectionIdStr)) {
 			span.AddEvent("forwarding")
 			answer, errForward := clusterMember.ForwardPush(requestContext, contract.ConnectionID(connectionIdStr), bodyAsString)
+			pushes.count(requestContext, forwardedPushOutcome(requestContext, errForward))
 			if errors.Is(errForward, cluster.ErrOwnerNotFound) {
 				logger.Info().Msg("ws connection not found in cluster")
-				ws.countPush(requestContext, pushConnectionGone)
 				g.AbortWithStatus(http.StatusGone)
 				return
-			}
-			switch {
-			case errForward == nil:
-				ws.countPush(requestContext, pushForwarded)
-			case requestContext.Err() != nil:
-				ws.countPush(requestContext, pushCanceled)
-			default:
-				ws.countPush(requestContext, pushForwardingFailed)
 			}
 			answerFromOwner(g, answer, errForward)
 			return
@@ -292,6 +285,7 @@ func pushHandler(ws *wsConnections, maxPushBytes int, clusterMember *cluster.Mem
 		span.AddEvent("pushing")
 
 		errPush := ws.push(requestContext, bodyAsString, contract.ConnectionID(connectionIdStr))
+		pushes.count(requestContext, localPushOutcome(errPush))
 		var oload congestion.OverloadError
 		if errors.As(errPush, &oload) {
 			logger.Info().Err(errPush).Msg("shedding the pushes to the connection")
