@@ -25,7 +25,7 @@ const InstanceIdSeparator = instanceIdSeparator
 // WithInstanceId returns the id of the connection for which createConnectionId returns connId. The server is in
 // cluster mode.
 func (s *Server) WithInstanceId(connId contract.ConnectionID) contract.ConnectionID {
-	return withInstanceId(s.clusterSupport.myInstanceId, connId)
+	return s.clusterSupport.connectionID(connId)
 }
 
 // KnownInstances returns the addresses of the instances that the server knows, by their ids. The server is in cluster

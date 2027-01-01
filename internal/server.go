@@ -47,7 +47,7 @@ func (s *Server) SetupAndStart(serverCtx context.Context, configuration config.C
 	if err != nil {
 		panic(err)
 	}
-	s.clusterSupport = NewClusterSupport(configuration)
+	s.clusterSupport = NewClusterSupport(configuration, longestPush(configuration.Push))
 	if s.clusterSupport != nil {
 		if err := s.clusterSupport.Start(serverCtx); err != nil {
 			return fmt.Errorf("cluster start: %w", err)

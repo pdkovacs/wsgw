@@ -170,6 +170,11 @@ func newWsMetrics() wsMetrics {
 // 429 first. 20 s is also Tomcat's default for a blocking send, which wsgw-jakarta uses.
 const defaultClientWriteTimeout = 20 * time.Second
 
+// longestPush is how long a push can take at most, from when the gateway starts to handle it.
+func longestPush(settings config.PushSettings) time.Duration {
+	return settings.RegistrationWaitTimeout + settings.SendLockTimeout + defaultClientWriteTimeout
+}
+
 type wsConnections struct {
 	settings           config.PushSettings
 	clientWriteTimeout time.Duration

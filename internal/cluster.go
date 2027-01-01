@@ -80,8 +80,9 @@ type ClusterSupport struct {
 	wg             sync.WaitGroup
 }
 
-// NewClusterSupport returns nil if cluster mode is disabled.
-func NewClusterSupport(conf config.Config) *ClusterSupport {
+// NewClusterSupport returns nil if cluster mode is disabled. ownerTimeout is the longest that a push can take at the
+// instance that has the connection.
+func NewClusterSupport(conf config.Config, ownerTimeout time.Duration) *ClusterSupport {
 	if len(conf.ValkeyURL) == 0 {
 		return nil
 	}
@@ -139,7 +140,7 @@ func NewClusterSupport(conf config.Config) *ClusterSupport {
 		peerClient:   peerClient,
 		// Not shorter than what a push can take at the owner. Otherwise, the app could be told that a push failed, which
 		// is delivered later.
-		peerAnswerTimeout: conf.Push.RegistrationWaitTimeout + conf.Push.SendLockTimeout + defaultClientWriteTimeout + peerAnswerMargin,
+		peerAnswerTimeout: ownerTimeout + peerAnswerMargin,
 		settings:          conf.Cluster,
 		metrics:           newClusterMetrics(),
 		instances:         newKnownInstances(conf.Cluster.HeartbeatTTL),
@@ -179,6 +180,17 @@ func (c *ClusterSupport) Stop(ctx context.Context) {
 	c.removeHeartbeat(delCtx)
 
 	c.client.Close()
+}
+
+// connectionID returns the id of a connection of this instance. It tells the other instances where to forward the
+// requests for the connection. connId is unique among the connections of this instance.
+func (c *ClusterSupport) connectionID(connId contract.ConnectionID) contract.ConnectionID {
+	return withInstanceId(c.myInstanceId, connId)
+}
+
+// tellInstance adds the id of this instance to the header of an answer. See instanceHeaderKey.
+func (c *ClusterSupport) tellInstance(header http.Header) {
+	header.Set(instanceHeaderKey, c.myInstanceId)
 }
 
 // peerAnswer is what the owner answered to a forwarded request.

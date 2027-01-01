@@ -14,7 +14,6 @@ import (
 	"wsgw/test/metricstest"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/gin-gonic/gin"
 	"github.com/rs/xid"
 	"github.com/stretchr/testify/require"
 )
@@ -30,29 +29,24 @@ func newTestInstance(t *testing.T, store *miniredis.Miniredis, addr string) *Clu
 		InstanceAddr:    addr,
 		ValkeyURL:       "redis://" + store.Addr(),
 		MaxIdleAppConns: 1,
-		Push:            testSettings,
 		Cluster:         config.DefaultClusterSettings,
-	})
+	}, time.Second)
 	t.Cleanup(cluster.client.Close)
 	return cluster
 }
 
-// pushThrough pushes to the connection through the instance, as the app would. Cancel ctx to simulate that the app
-// gives up. The instance has no connections of its own.
-func pushThrough(ctx context.Context, cluster *ClusterSupport, connId string) *httptest.ResponseRecorder {
-	gin.SetMode(gin.TestMode)
-	engine := gin.New()
-	engine.POST(fmt.Sprintf("%s/:%s", contract.MessagePath, contract.ConnIdPathParamName), pushHandler(newTestConnections(testSettings), 1024, cluster))
-	answer := httptest.NewRecorder()
-	engine.ServeHTTP(answer, httptest.NewRequestWithContext(ctx, http.MethodPost, contract.MessagePath+"/"+connId, strings.NewReader("hello")))
-	return answer
+// requireForwarded checks how the only push was counted.
+func requireForwarded(t *testing.T, metrics metricstest.Metrics, outcome forwardOutcome) {
+	t.Helper()
+	require.Equal(t, map[string]int64{"/message " + string(outcome): 1}, metrics.ByTag(t, "wsgw.cluster.forwards", "path", "outcome"))
 }
 
-// requireForwarded checks how the only push was counted: as a forwarded request, and among the pushes.
-func requireForwarded(t *testing.T, metrics metricstest.Metrics, forward forwardOutcome, push pushOutcome) {
+// requireLookupFailed checks that the error is neither of those that have a meaning of their own.
+func requireLookupFailed(t *testing.T, err error) {
 	t.Helper()
-	require.Equal(t, map[string]int64{"/message " + string(forward): 1}, metrics.ByTag(t, "wsgw.cluster.forwards", "path", "outcome"))
-	require.Equal(t, map[string]int64{string(push): 1}, metrics.ByTag(t, "wsgw.push.attempts", "outcome"))
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errOwnerNotFound)
+	require.NotErrorIs(t, err, errForwardFailed)
 }
 
 // ownerInstanceId is the id of the owner that the tests simulate.
@@ -100,13 +94,14 @@ func TestOwnersAnswerIsPassedOn(t *testing.T) {
 			cluster.instances.add(ownerInstanceId, owner)
 			store.SetError("down")
 
-			answer := pushThrough(context.Background(), cluster, string(withInstanceId(ownerInstanceId, "c1")))
+			answer, err := cluster.forwardPush(context.Background(), withInstanceId(ownerInstanceId, "c1"), "hello")
 
-			require.Equal(t, status, answer.Code)
+			require.NoError(t, err)
+			require.Equal(t, status, answer.status)
 			if status == http.StatusServiceUnavailable {
-				require.Equal(t, "7", answer.Header().Get("Retry-After"))
+				require.Equal(t, "7", answer.retryAfter)
 			}
-			requireForwarded(t, metrics, forwardAnswered, pushForwarded)
+			requireForwarded(t, metrics, forwardAnswered)
 		})
 	}
 }
@@ -119,8 +114,9 @@ func TestIdWithoutAValidInstanceIdBelongsToNoConnection(t *testing.T) {
 			cluster, store := newTestCluster(t)
 			store.SetError("down")
 
-			require.Equal(t, http.StatusGone, pushThrough(context.Background(), cluster, connId).Code)
-			requireForwarded(t, metrics, forwardConnectionGone, pushConnectionGone)
+			_, err := cluster.forwardPush(context.Background(), contract.ConnectionID(connId), "hello")
+			require.ErrorIs(t, err, errOwnerNotFound)
+			requireForwarded(t, metrics, forwardConnectionGone)
 		})
 	}
 }
@@ -130,10 +126,11 @@ func TestOwnConnectionThatIsNotInTheRegistryHasEnded(t *testing.T) {
 	metrics := metricstest.Collect(t)
 	cluster, store := newTestCluster(t)
 	store.SetError("down")
-	unregisteredConnId := string(withInstanceId(cluster.myInstanceId, "c1"))
+	unregisteredConnId := cluster.connectionID("c1")
 
-	require.Equal(t, http.StatusGone, pushThrough(context.Background(), cluster, unregisteredConnId).Code)
-	requireForwarded(t, metrics, forwardConnectionGone, pushConnectionGone)
+	_, err := cluster.forwardPush(context.Background(), unregisteredConnId, "hello")
+	require.ErrorIs(t, err, errOwnerNotFound)
+	requireForwarded(t, metrics, forwardConnectionGone)
 }
 
 // Otherwise the instance would forward the request to itself, again and again.
@@ -144,8 +141,9 @@ func TestConnectionOfAPreviousInstanceAtTheSameAddressHasEnded(t *testing.T) {
 	previousInstanceId := xid.New().String()
 	cluster.instances.add(previousInstanceId, myAddr) // its heartbeat hasn't expired yet
 
-	require.Equal(t, http.StatusGone, pushThrough(context.Background(), cluster, string(withInstanceId(previousInstanceId, "c1"))).Code)
-	requireForwarded(t, metrics, forwardConnectionGone, pushConnectionGone)
+	_, err := cluster.forwardPush(context.Background(), withInstanceId(previousInstanceId, "c1"), "hello")
+	require.ErrorIs(t, err, errOwnerNotFound)
+	requireForwarded(t, metrics, forwardConnectionGone)
 }
 
 func TestConnectionIsGoneWhenAnotherInstanceAnswers(t *testing.T) {
@@ -153,8 +151,9 @@ func TestConnectionIsGoneWhenAnotherInstanceAnswers(t *testing.T) {
 	cluster, _ := newTestCluster(t)
 	cluster.instances.add(ownerInstanceId, startPeer(t, xid.New().String(), answerWith(http.StatusGone)))
 
-	require.Equal(t, http.StatusGone, pushThrough(context.Background(), cluster, string(withInstanceId(ownerInstanceId, "c1"))).Code)
-	requireForwarded(t, metrics, forwardConnectionGone, pushConnectionGone)
+	_, err := cluster.forwardPush(context.Background(), withInstanceId(ownerInstanceId, "c1"), "hello")
+	require.ErrorIs(t, err, errOwnerNotFound)
+	requireForwarded(t, metrics, forwardConnectionGone)
 }
 
 // Whatever it is that answers, a proxy for example, it can't tell that the connection is gone.
@@ -165,8 +164,9 @@ func TestPushFailsWhenSomethingElseThanAnInstanceAnswers(t *testing.T) {
 			cluster, _ := newTestCluster(t)
 			cluster.instances.add(ownerInstanceId, startServer(t, answerWith(status)))
 
-			require.Equal(t, http.StatusBadGateway, pushThrough(context.Background(), cluster, string(withInstanceId(ownerInstanceId, "c1"))).Code)
-			requireForwarded(t, metrics, forwardOwnerUnreachable, pushForwardingFailed)
+			_, err := cluster.forwardPush(context.Background(), withInstanceId(ownerInstanceId, "c1"), "hello")
+			require.ErrorIs(t, err, errForwardFailed)
+			requireForwarded(t, metrics, forwardOwnerUnreachable)
 		})
 	}
 }
@@ -174,13 +174,12 @@ func TestPushFailsWhenSomethingElseThanAnInstanceAnswers(t *testing.T) {
 // An owner that can't be reached may be back soon, unless its heartbeat has expired, too.
 func TestPushWhenTheOwnerIsUnreachable(t *testing.T) {
 	type expectation struct {
-		status     int
-		forward    forwardOutcome
-		push       pushOutcome
+		err        error
+		outcome    forwardOutcome
 		staysKnown bool
 	}
-	mayBeBack := expectation{http.StatusBadGateway, forwardOwnerUnreachable, pushForwardingFailed, true}
-	isGone := expectation{http.StatusGone, forwardConnectionGone, pushConnectionGone, false}
+	mayBeBack := expectation{errForwardFailed, forwardOwnerUnreachable, true}
+	isGone := expectation{errOwnerNotFound, forwardConnectionGone, false}
 
 	for _, variant := range []struct {
 		name    string
@@ -209,9 +208,10 @@ func TestPushWhenTheOwnerIsUnreachable(t *testing.T) {
 			cluster.instances.add(ownerInstanceId, unreachableAddr)
 			variant.prepare(store)
 
-			require.Equal(t, variant.expect.status, pushThrough(context.Background(), cluster, string(withInstanceId(ownerInstanceId, "c1"))).Code)
+			_, err := cluster.forwardPush(context.Background(), withInstanceId(ownerInstanceId, "c1"), "hello")
 
-			requireForwarded(t, metrics, variant.expect.forward, variant.expect.push)
+			require.ErrorIs(t, err, variant.expect.err)
+			requireForwarded(t, metrics, variant.expect.outcome)
 			_, known := cluster.instances.addr(ownerInstanceId)
 			require.Equal(t, variant.expect.staysKnown, known)
 		})
@@ -233,9 +233,10 @@ func TestPushFailsWhenTheOwnerDoesNotAnswer(t *testing.T) {
 			cluster.peerAnswerTimeout = 200 * time.Millisecond
 			cluster.instances.add(ownerInstanceId, startPeer(t, ownerInstanceId, answer))
 
-			require.Equal(t, http.StatusBadGateway, pushThrough(context.Background(), cluster, string(withInstanceId(ownerInstanceId, "c1"))).Code)
+			_, err := cluster.forwardPush(context.Background(), withInstanceId(ownerInstanceId, "c1"), "hello")
+			require.ErrorIs(t, err, errForwardFailed)
 
-			requireForwarded(t, metrics, forwardOwnerUnreachable, pushForwardingFailed)
+			requireForwarded(t, metrics, forwardOwnerUnreachable)
 			_, known := cluster.instances.addr(ownerInstanceId)
 			require.True(t, known)
 		})
@@ -248,23 +249,27 @@ func TestOwnerThatIsNotKnownYetIsLookedUp(t *testing.T) {
 	cluster, store := newTestCluster(t)
 	owner := startPeer(t, ownerInstanceId, answerWith(http.StatusNoContent))
 	require.NoError(t, store.Set(keyHeartbeat+ownerInstanceId, owner))
-	connId := string(withInstanceId(ownerInstanceId, "c1"))
+	connId := withInstanceId(ownerInstanceId, "c1")
 	_, known := cluster.instances.addr(ownerInstanceId)
 	require.False(t, known)
 
-	require.Equal(t, http.StatusNoContent, pushThrough(context.Background(), cluster, connId).Code, "the address is looked up in Valkey")
-	requireForwarded(t, metrics, forwardAnswered, pushForwarded)
+	answer, err := cluster.forwardPush(context.Background(), connId, "hello")
+	require.NoError(t, err, "the address is looked up in Valkey")
+	require.Equal(t, http.StatusNoContent, answer.status)
+	requireForwarded(t, metrics, forwardAnswered)
 
 	store.SetError("down")
-	require.Equal(t, http.StatusNoContent, pushThrough(context.Background(), cluster, connId).Code, "the owner is known from now on")
+	_, err = cluster.forwardPush(context.Background(), connId, "hello")
+	require.NoError(t, err, "the owner is known from now on")
 }
 
 func TestConnectionOfAnUnknownInstanceWithoutAHeartbeatIsGone(t *testing.T) {
 	metrics := metricstest.Collect(t)
 	cluster, _ := newTestCluster(t)
 
-	require.Equal(t, http.StatusGone, pushThrough(context.Background(), cluster, string(withInstanceId(ownerInstanceId, "c1"))).Code)
-	requireForwarded(t, metrics, forwardConnectionGone, pushConnectionGone)
+	_, err := cluster.forwardPush(context.Background(), withInstanceId(ownerInstanceId, "c1"), "hello")
+	require.ErrorIs(t, err, errOwnerNotFound)
+	requireForwarded(t, metrics, forwardConnectionGone)
 }
 
 func TestPushFailsWhenAnUnknownOwnerCannotBeLookedUp(t *testing.T) {
@@ -272,8 +277,9 @@ func TestPushFailsWhenAnUnknownOwnerCannotBeLookedUp(t *testing.T) {
 	cluster, store := newTestCluster(t)
 	store.SetError("down")
 
-	require.Equal(t, http.StatusInternalServerError, pushThrough(context.Background(), cluster, string(withInstanceId(ownerInstanceId, "c1"))).Code)
-	requireForwarded(t, metrics, forwardOwnerLookupFailed, pushForwardingFailed)
+	_, err := cluster.forwardPush(context.Background(), withInstanceId(ownerInstanceId, "c1"), "hello")
+	requireLookupFailed(t, err)
+	requireForwarded(t, metrics, forwardOwnerLookupFailed)
 }
 
 // Only the instance id of a connection id is checked. The rest must not change where the request goes.
@@ -312,9 +318,11 @@ func TestForwardedPushIsCountedAsCanceledWhenTheAppGivesUp(t *testing.T) {
 		<-pushArrived
 		appGivesUp()
 	}()
-	pushThrough(appCtx, cluster, string(withInstanceId(ownerInstanceId, "c1")))
+	_, err := cluster.forwardPush(appCtx, withInstanceId(ownerInstanceId, "c1"), "hello")
+
+	require.Error(t, err)
 
 	_, known := cluster.instances.addr(ownerInstanceId)
 	require.True(t, known)
-	requireForwarded(t, metrics, forwardCanceled, pushCanceled)
+	requireForwarded(t, metrics, forwardCanceled)
 }

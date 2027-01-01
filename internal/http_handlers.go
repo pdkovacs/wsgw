@@ -103,7 +103,7 @@ func connectHandler(
 		// finding nothing.
 		connId := createConnectionId(requestContext)
 		if clusterSupport != nil {
-			connId = withInstanceId(clusterSupport.myInstanceId, connId)
+			connId = clusterSupport.connectionID(connId)
 		}
 		zerolog.Ctx(requestContext).Debug().Str(contract.ConnectionIDKey, string(connId)).Msg("connectionId created")
 		conn, stoppingErr := ws.register(connId)
@@ -209,11 +209,11 @@ func connectHandler(
 	}
 }
 
-// tellInstance adds the id of this instance to the answers in cluster mode. See instanceHeaderKey.
+// tellInstance adds the id of this instance to the answers in cluster mode.
 func tellInstance(clusterSupport *ClusterSupport) gin.HandlerFunc {
 	return func(g *gin.Context) {
 		if clusterSupport != nil {
-			g.Header(instanceHeaderKey, clusterSupport.myInstanceId)
+			clusterSupport.tellInstance(g.Writer.Header())
 		}
 	}
 }
