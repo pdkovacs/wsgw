@@ -186,7 +186,7 @@ func (c *ClusterSupport) exchangeRecords(ctx context.Context) (map[string]string
 
 	// The record first, so that no peer finds this instance in the set without its record, and removes it.
 	for _, resp := range c.client.DoMulti(ctx,
-		c.client.B().Set().Key(keyInstance+c.myRunId).Value(addrOfOwner(c.myId)).PxMilliseconds(c.settings.HeartbeatTTL.Milliseconds()).Build(),
+		c.client.B().Set().Key(keyInstance+c.myRunId).Value(c.myAddr).PxMilliseconds(c.settings.HeartbeatTTL.Milliseconds()).Build(),
 		c.client.B().Sadd().Key(keyInstances).Member(c.myRunId).Build(),
 	) {
 		if err := resp.Error(); err != nil {

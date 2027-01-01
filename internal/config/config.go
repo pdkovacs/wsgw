@@ -127,25 +127,18 @@ var DefaultRelaySettings = RelaySettings{
 	RelayRetryBudgetWindow:     30 * time.Second,
 }
 
-// ClusterSettings are how often the instances of a cluster check on each other, and on their own records in Valkey.
+// ClusterSettings are how the instances of a cluster notice that one of them has died.
 type ClusterSettings struct {
 	// HeartbeatInterval is how often an instance renews its heartbeat.
 	HeartbeatInterval time.Duration
 	// HeartbeatTTL is how long after its last heartbeat an instance is taken for dead. It has to be longer than
 	// HeartbeatInterval: several times as long, so that a missed heartbeat or two don't matter.
 	HeartbeatTTL time.Duration
-	// SweepInterval is how often the instances look for dead ones, taking turns. Together with HeartbeatTTL, it sets how
-	// long it takes at most to notice that an instance has died.
-	SweepInterval time.Duration
-	// ReconcileInterval bounds how long a wrong registration in Valkey can last.
-	ReconcileInterval time.Duration
 }
 
 var DefaultClusterSettings = ClusterSettings{
 	HeartbeatInterval: 5 * time.Second,
 	HeartbeatTTL:      15 * time.Second,
-	SweepInterval:     10 * time.Second,
-	ReconcileInterval: 10 * time.Second,
 }
 
 // DefaultPushSettings are wsgw-jakarta's defaults.
@@ -266,8 +259,6 @@ func readClusterSettings(k *koanf.Koanf) ClusterSettings {
 	settings := ClusterSettings{
 		HeartbeatInterval: positiveDuration(k, "HEARTBEAT_INTERVAL", DefaultClusterSettings.HeartbeatInterval),
 		HeartbeatTTL:      positiveDuration(k, "HEARTBEAT_TTL", DefaultClusterSettings.HeartbeatTTL),
-		SweepInterval:     positiveDuration(k, "SWEEP_INTERVAL", DefaultClusterSettings.SweepInterval),
-		ReconcileInterval: positiveDuration(k, "RECONCILE_INTERVAL", DefaultClusterSettings.ReconcileInterval),
 	}
 	if settings.HeartbeatTTL <= settings.HeartbeatInterval {
 		// The other instances would take this one for dead between two heartbeats.

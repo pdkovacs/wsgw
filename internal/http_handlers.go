@@ -117,12 +117,6 @@ func connectHandler(
 		defer ws.handlerFinished()
 		defer ws.remove(conn)
 
-		if clusterSupport != nil {
-			// A failure is logged, and has no other consequence: requests are forwarded without this registration.
-			_ = clusterSupport.registerConnection(requestContext, conn.id)
-			defer func() { _ = clusterSupport.deregisterConnection(requestContext, conn.id) }()
-		}
-
 		start := time.Now()
 		clientConnectErr := relayConnectToApp(requestContext, app, g.Request, conn.id, admission.settings.ConnectWaitTimeout)
 		latency := time.Since(start)

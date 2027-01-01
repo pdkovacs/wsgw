@@ -66,13 +66,9 @@ func TestClusterSettings(t *testing.T) {
 
 	t.Setenv("WSGW_HEARTBEAT_INTERVAL", "PT1S")
 	t.Setenv("WSGW_HEARTBEAT_TTL", "PT4S")
-	t.Setenv("WSGW_SWEEP_INTERVAL", "PT2S")
-	t.Setenv("WSGW_RECONCILE_INTERVAL", "PT3S")
 	require.Equal(t, ClusterSettings{
 		HeartbeatInterval: time.Second,
 		HeartbeatTTL:      4 * time.Second,
-		SweepInterval:     2 * time.Second,
-		ReconcileInterval: 3 * time.Second,
 	}, GetConfig(nil).Cluster)
 
 	t.Setenv("WSGW_HEARTBEAT_TTL", "PT1S")

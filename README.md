@@ -113,8 +113,6 @@ All configuration is via environment variables, prefixed `WSGW_`.
 | `WSGW_INSTANCE_PROTOCOL` | `http` | The protocol the instances use between them. |
 | `WSGW_HEARTBEAT_INTERVAL` | `PT5S` | How often an instance renews its heartbeat in Valkey. |
 | `WSGW_HEARTBEAT_TTL` | `PT15S` | How long after its last heartbeat an instance is taken for dead. Must be longer than `WSGW_HEARTBEAT_INTERVAL`: make it several times as long, so that a missed heartbeat doesn't matter. |
-| `WSGW_SWEEP_INTERVAL` | `PT10S` | How often the instances look for dead ones. They take turns: one of them does it per interval. |
-| `WSGW_RECONCILE_INTERVAL` | `PT10S` | How often an instance checks its records in Valkey. |
 | `WSGW_OTLP_ENDPOINT` | `""` | OTLP/HTTP exporter endpoint for traces & metrics. Empty disables OTel export. |
 | `WSGW_OTLP_SERVICE_NAMESPACE` | `""` | OTel `service.namespace` resource attribute. |
 | `WSGW_OTLP_SERVICE_NAME` | `wsgw` | OTel `service.name` resource attribute. |
@@ -246,27 +244,24 @@ A backend that has to know about lost connections without pushing to them, e.g. 
 
 With `WSGW_VALKEY_URL` set, several wsgw instances can serve one backend, and the backend can call any of them:
 
-- Each instance records in Valkey which connections it has. An instance that gets a `POST /message/{id}` or `POST /disconnect/{id}` for another one's connection forwards it there, and passes on the answer.
-- `502` can then also mean that the instance with the connection couldn't be reached. `500` can mean that Valkey couldn't.
-- Each instance renews a heartbeat in Valkey. When one dies, another notices within about 25 seconds (`WSGW_HEARTBEAT_TTL` + `WSGW_SWEEP_INTERVAL`), and removes the records of its connections. Until then, a call for one of them gets `502`, and from then on `410`. The backend isn't notified: see [Lost connections](#lost-connections).
-- Each instance checks its records in Valkey every 10 seconds (`WSGW_RECONCILE_INTERVAL`), and corrects them if necessary. If Valkey loses its data, a call through another instance can get `410` for a live connection until then.
+- A connection's id tells which instance has it. An instance that gets a `POST /message/{id}` or `POST /disconnect/{id}` for another one's connection forwards it there, and passes on the answer. To the backend, the id is opaque.
+- `502` can then also mean that the instance with the connection couldn't be reached. `500` can mean that the called instance doesn't know that instance yet, and couldn't ask Valkey.
+- Each instance keeps a record with its address in Valkey, which it renews as its heartbeat, and a copy of all records in memory. Calls are therefore still forwarded while Valkey is unavailable, or after it has lost its data.
+- When an instance dies, its record expires within 15 seconds (`WSGW_HEARTBEAT_TTL`). Until then, a call for one of its connections gets `502`, and from then on `410`. The backend isn't notified: see [Lost connections](#lost-connections).
+- `WSGW_INSTANCE_ADDR` has to be the instance's own address, not that of a service in front of several ones. Otherwise, the backend can get `410` for live connections.
 - Settings and limits apply per instance.
 
 To watch:
 
-- `wsgw_cluster_reaped_owners_total` and `wsgw_cluster_reaped_connections_total`: dead instances whose records have been removed, and the connections they had.
-- `wsgw_cluster_sweep_duration_seconds`, by `outcome` (`ok` or `error`): how long a sweep takes, i.e. looking for dead instances and removing their records. The instances take turns: one of them sweeps per `WSGW_SWEEP_INTERVAL`, and gives up a sweep that takes longer than 90% of that. The sum of `wsgw_cluster_sweep_duration_seconds_count` over all instances must therefore keep growing, but that of a single instance needn't. While Valkey is unavailable, each instance counts an `error` per interval.
+- `wsgw_cluster_instances`: how many instances an instance knows, itself included. It should be the same for all of them. An instance that has died is included until its record has been missing for `WSGW_HEARTBEAT_TTL`, or until a call can't be forwarded to it after its record has expired.
+- `wsgw_cluster_refreshes_total`, by `outcome` (`ok` or `error`): how often an instance has renewed its record and read those of the others, once per `WSGW_HEARTBEAT_INTERVAL`. An `error` means that Valkey couldn't be reached or didn't answer in time: the instance goes on with the records that it has.
 - `wsgw_cluster_forwards_total`, by `path` (`/message` or `/disconnect`) and `outcome`: calls for connections that the called instance doesn't have.
   - `answered`: the instance with the connection answered, whatever its answer was.
   - `gone`: no instance has the connection.
-  - `stale`: the same, but the called instance was still registered as the one that has it. The record is removed.
-  - `lookup_failed`: Valkey couldn't be asked.
-  - `unreachable`: the instance with the connection couldn't be reached, or didn't answer in time.
+  - `lookup_failed`: the called instance doesn't know the one with the connection, and Valkey couldn't be asked.
+  - `unreachable`: the instance with the connection couldn't be reached, or didn't answer in time, or something else answered at its address.
   - `canceled`: the backend stopped waiting.
   - `error`: the call to the other instance couldn't be created.
-- `wsgw_cluster_registration_failures_total`, by `operation` (`register` or `deregister`): connections whose record in Valkey couldn't be written or removed at once.
-- `wsgw_cluster_reconciled_connections_total`, by `correction`: records that the regular check found wrong, and corrected. `registered` when a connection's record was missing or incomplete, `removed` when the connection had already ended. They make up for the failures above. Many `registered` ones without such failures mean that Valkey lost data, or that another instance took this one for dead.
-- `wsgw_cluster_reconcile_duration_seconds`, by `outcome` (`ok` or `error`): how long that check takes. It is given up after `WSGW_RECONCILE_INTERVAL`.
 - `wsgw_peer_*`: the connection pool to the other instances, with the same metrics as the [pool to the backend](#wsgw_max_idle_app_conns).
 - `valkey_command_duration_seconds` and `valkey_command_errors_total`, and `valkey_dial_*`: the Valkey client.
 

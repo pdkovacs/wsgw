@@ -21,13 +21,11 @@ import (
 	"github.com/stretchr/testify/suite"
 )
 
-// failureSettings make the instances notice and correct things quickly. The TTL of the heartbeats is long, so that an
-// instance isn't taken for dead when Valkey is unavailable for a few seconds.
+// failureSettings make the instances notice things quickly. The TTL of the records is long, so that an instance isn't taken
+// for dead when Valkey is unavailable for a few seconds.
 var failureSettings = config.ClusterSettings{
 	HeartbeatInterval: 100 * time.Millisecond,
 	HeartbeatTTL:      time.Minute,
-	SweepInterval:     100 * time.Millisecond,
-	ReconcileInterval: 500 * time.Millisecond,
 }
 
 // mortalHeartbeatTTL is for the instances that a test kills: how long the others need to notice it.
@@ -36,8 +34,7 @@ const mortalHeartbeatTTL = time.Second
 // recoveryTimeout is how long the cluster may take to get over a failure.
 const recoveryTimeout = 15 * time.Second
 
-// clusterFailureTestSuite tests how a cluster gets over failures, with the heartbeats, the sweepers and the reconcilers
-// running. Each test has a cluster of its own.
+// clusterFailureTestSuite tests how a cluster gets over failures. Each test has a cluster of its own.
 type clusterFailureTestSuite struct {
 	*clusterBaseTestSuite
 }
@@ -97,8 +94,6 @@ func (s *clusterFailureTestSuite) startMortalInstanceWithTTL(addr string, heartb
 		"WSGW_ACK_NEW_CONN_WITH_CONN_ID=true",
 		"WSGW_HEARTBEAT_INTERVAL="+failureSettings.HeartbeatInterval.String(),
 		"WSGW_HEARTBEAT_TTL="+heartbeatTTL.String(),
-		"WSGW_SWEEP_INTERVAL="+failureSettings.SweepInterval.String(),
-		"WSGW_RECONCILE_INTERVAL="+failureSettings.ReconcileInterval.String(),
 	)
 	process.Stderr = os.Stderr
 	stdin, err := process.StdinPipe()
@@ -143,66 +138,9 @@ func (s *clusterFailureTestSuite) eventually(condition func() bool, message stri
 	s.Require().Eventually(condition, recoveryTimeout, 20*time.Millisecond, message)
 }
 
-func ownerKey(client *Client) string { return "wsgw:owner:" + string(client.connectionId) }
-
 // timesNotified tells how many times the app has been notified that the client's connection ended.
 func (s *clusterFailureTestSuite) timesNotified(client *Client) int {
 	return len(s.mockApp.GetCalls(client.connectionId))
-}
-
-// requireReaped waits until the entries of a dead instance's connections have been removed, and checks what the app sees
-// from then on: a push to one of these connections through the instance at liveAddr gets 410, and there is no
-// notification. The clients are the ones that had the connections.
-func (s *clusterFailureTestSuite) requireReaped(ownerId string, liveAddr string, clients ...*Client) {
-	s.eventually(func() bool { return !s.valkey.Exists("wsgw:connections:" + ownerId) }, "the dead instance hasn't been reaped")
-	for _, client := range clients {
-		s.False(s.valkey.Exists(ownerKey(client)))
-		s.Equal(http.StatusGone, s.push(liveAddr, client))
-		s.Zero(s.timesNotified(client), "a dead instance's connections end without a notification")
-	}
-}
-
-func (s *clusterFailureTestSuite) TestConnectionsOfADeadInstanceAreReaped() {
-	dying := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
-	survivor := s.instanceAddrs[0]
-	var lost []*Client
-	for range 5 {
-		lost = append(lost, s.connectTo(dying.addr))
-	}
-	staying := s.connectTo(survivor)
-	ownerId, err := s.valkey.Get(ownerKey(lost[0]))
-	s.Require().NoError(err)
-	s.Equal(http.StatusNoContent, s.push(survivor, lost[0]))
-	newReapedOwners := s.countNew("wsgw.cluster.reaped_owners")
-	newReaped := s.countNew("wsgw.cluster.reaped_connections")
-
-	dying.kill()
-
-	s.requireReaped(ownerId, survivor, lost...)
-	s.eventually(func() bool { return newReapedOwners()[""] == 1 }, "the dead instance hasn't been counted")
-	s.eventually(func() bool { return newReaped()[""] == 5 }, "the reaped connections haven't been counted")
-	s.Zero(s.timesNotified(staying))
-	s.Equal(http.StatusNoContent, s.push(s.instanceAddrs[1], staying))
-}
-
-// The heartbeat of the new run must not keep the connections of the crashed one alive.
-func (s *clusterFailureTestSuite) TestConnectionsOfACrashedInstanceAreReapedWhenItIsBackAtTheSameAddress() {
-	crashing := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
-	lost := s.connectTo(crashing.addr)
-	ownerId, err := s.valkey.Get(ownerKey(lost))
-	s.Require().NoError(err)
-
-	crashing.kill()
-	restarted := s.startMortalInstance(crashing.addr)
-	client := s.connectTo(restarted.addr)
-
-	s.requireReaped(ownerId, restarted.addr, lost)
-	newOwnerId, err := s.valkey.Get(ownerKey(client))
-	s.Require().NoError(err)
-	s.NotEqual(ownerId, newOwnerId)
-	s.True(strings.HasPrefix(newOwnerId, restarted.addr+"/"))
-	s.Equal(http.StatusNoContent, s.push(s.instanceAddrs[0], client))
-	s.Zero(s.timesNotified(client))
 }
 
 func (s *clusterFailureTestSuite) TestConnectionMadeWhileValkeyIsDownIsReachableThroughAllInstances() {
@@ -215,24 +153,7 @@ func (s *clusterFailureTestSuite) TestConnectionMadeWhileValkeyIsDownIsReachable
 		s.Equal(http.StatusNoContent, s.push(addr, client))
 	}
 	s.valkey.Resume()
-	s.eventually(func() bool { return s.valkey.Exists(ownerKey(client)) }, "the connection hasn't been registered")
 	s.Zero(s.timesNotified(client))
-}
-
-func (s *clusterFailureTestSuite) TestEntriesAreRemovedLaterIfTheConnectionCannotBeDeregistered() {
-	client := s.connectTo(s.instanceAddrs[0])
-	s.Require().True(s.valkey.Exists(ownerKey(client)))
-	newFailures := s.countNew("wsgw.cluster.registration_failures", "operation")
-
-	s.valkey.Suspend()
-	_ = client.disconnect(s.ctx)
-	s.eventually(func() bool { return newFailures()["deregister"] == 1 }, "the deregistration hasn't failed")
-	s.Equal(1, s.timesNotified(client), "the app is notified, whether Valkey is available or not")
-
-	s.valkey.Resume()
-	s.eventually(func() bool { return !s.valkey.Exists(ownerKey(client)) }, "the entry is still there")
-	s.Equal(http.StatusGone, s.push(s.instanceAddrs[1], client))
-	s.Equal(1, s.timesNotified(client), "the app isn't notified again")
 }
 
 func (s *clusterFailureTestSuite) TestForwardingGoesOnWhileValkeyIsDown() {
@@ -250,22 +171,6 @@ func (s *clusterFailureTestSuite) TestForwardingGoesOnWhileValkeyIsDown() {
 	s.eventually(func() bool { return s.timesNotified(client) == 1 }, "the connection hasn't been closed")
 	s.eventually(func() bool { return s.push(peer, client) == http.StatusGone }, "the owner still has the connection")
 	s.valkey.Resume()
-}
-
-func (s *clusterFailureTestSuite) TestConnectionsAreRegisteredAgainAfterValkeyLostItsData() {
-	var clients []*Client
-	for _, addr := range s.instanceAddrs {
-		clients = append(clients, s.connectTo(addr))
-	}
-
-	s.valkey.FlushAll()
-
-	for _, client := range clients {
-		s.eventually(func() bool { return s.valkey.Exists(ownerKey(client)) }, "the connection hasn't been registered again")
-	}
-	for _, client := range clients {
-		s.Zero(s.timesNotified(client), "no live instance is to be taken for dead")
-	}
 }
 
 // awaitAcquaintance waits until the instances know each other.
@@ -323,6 +228,7 @@ func (s *clusterFailureTestSuite) TestPushesToADeadInstanceFailUntilItsRecordExp
 		return status == http.StatusGone
 	}, "the app hasn't been told that the connection is gone")
 	s.Equal(http.StatusGone, s.push(peer, client), "410 is final")
+	s.Zero(s.timesNotified(client), "a dead instance's connections end without a notification")
 }
 
 // The app needn't wait for the record of the crashed run to expire.

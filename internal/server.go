@@ -116,7 +116,7 @@ func (s *Server) stop(ctx context.Context) error {
 	logger.Info().Msg("Shutting down server...")
 	defer s.cancelRequests()
 	if s.clusterSupport != nil {
-		// Last, because the connections deregister themselves from the cluster when they end.
+		// Last, because the other instances need this one's record until its connections have ended.
 		defer s.clusterSupport.Stop(ctx)
 	}
 

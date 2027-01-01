@@ -37,21 +37,27 @@ func TestMiniredisAcceptsClusterCommands(t *testing.T) {
 		t.Fatalf("GET: %q, %v", v, err)
 	}
 
-	// MULTI/EXEC like registerConnection.
+	// SET with a TTL and SADD like exchangeRecords.
 	cmds := valkey.Commands{
-		c.B().Multi().Build(),
-		c.B().Set().Key("owner").Value("1.2.3.4:8080").Build(),
-		c.B().Sadd().Key("conns:1.2.3.4:8080").Member("c1").Build(),
-		c.B().Exec().Build(),
+		c.B().Set().Key("instance:run1").Value("1.2.3.4:8080").PxMilliseconds(15000).Build(),
+		c.B().Sadd().Key("instances").Member("run1").Build(),
 	}
 	for i, resp := range c.DoMulti(ctx, cmds...) {
 		if err := resp.Error(); err != nil {
-			t.Fatalf("MULTI cmd %d: %v", i, err)
+			t.Fatalf("DoMulti cmd %d: %v", i, err)
 		}
 	}
 
-	// SCAN like sweeper.
-	if _, err := c.Do(ctx, c.B().Scan().Cursor(0).Match("conns:*").Count(100).Build()).AsScanEntry(); err != nil {
-		t.Fatalf("SCAN: %v", err)
+	// SMEMBERS and MGET like exchangeRecords. A missing record is null.
+	if members, err := c.Do(ctx, c.B().Smembers().Key("instances").Build()).AsStrSlice(); err != nil || len(members) != 1 {
+		t.Fatalf("SMEMBERS: %v, %v", members, err)
+	}
+	if values, err := c.Do(ctx, c.B().Mget().Key("instance:run1", "instance:run2").Build()).ToArray(); err != nil || len(values) != 2 || !values[1].IsNil() {
+		t.Fatalf("MGET: %v, %v", values, err)
+	}
+
+	// SREM like exchangeRecords and removeRecord.
+	if err := c.Do(ctx, c.B().Srem().Key("instances").Member("run1").Build()).Error(); err != nil {
+		t.Fatalf("SREM: %v", err)
 	}
 }
