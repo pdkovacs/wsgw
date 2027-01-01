@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"wsgw/internal/cluster"
 	"wsgw/internal/config"
 	"wsgw/internal/contract"
 	"wsgw/test/metricstest"
@@ -65,7 +66,7 @@ func TestAppLearnsHowForwardingItsPushEnded(t *testing.T) {
 		t.Run(variant.name, func(t *testing.T) {
 			metrics := metricstest.Collect(t)
 			store := miniredis.RunT(t)
-			cluster := newClusterOn(t, store)
+			clusterMember := newClusterMember(t, store)
 			if variant.atOwnersAddress != nil {
 				registerInstance(t, store, ownerId, variant.atOwnersAddress)
 			}
@@ -73,7 +74,7 @@ func TestAppLearnsHowForwardingItsPushEnded(t *testing.T) {
 				store.SetError("down")
 			}
 
-			answer := pushThrough(context.Background(), cluster, ownerId)
+			answer := pushThrough(context.Background(), clusterMember, ownerId)
 
 			require.Equal(t, variant.expect.status, answer.Code)
 			require.Equal(t, variant.expect.retryAfter, answer.Header().Get("Retry-After"))
@@ -86,7 +87,7 @@ func TestAppLearnsHowForwardingItsPushEnded(t *testing.T) {
 func TestPushIsCountedAsCanceledWhenTheAppGivesUpDuringForwarding(t *testing.T) {
 	metrics := metricstest.Collect(t)
 	store := miniredis.RunT(t)
-	cluster := newClusterOn(t, store)
+	clusterMember := newClusterMember(t, store)
 	ownerId := xid.New().String()
 	pushArrived := make(chan struct{})
 	registerInstance(t, store, ownerId, func(_ http.ResponseWriter, r *http.Request) {
@@ -102,7 +103,7 @@ func TestPushIsCountedAsCanceledWhenTheAppGivesUpDuringForwarding(t *testing.T) 
 		<-pushArrived
 		appGivesUp()
 	}()
-	pushThrough(appCtx, cluster, ownerId)
+	pushThrough(appCtx, clusterMember, ownerId)
 
 	requirePushCounted(t, metrics, pushCanceled)
 }
@@ -115,24 +116,24 @@ func registerInstance(t *testing.T, store *miniredis.Miniredis, instanceId strin
 	require.NoError(t, store.Set("wsgw:heartbeat:"+instanceId, strings.TrimPrefix(server.URL, "http://")))
 }
 
-// newClusterOn returns the cluster support of an instance that knows no others yet.
-func newClusterOn(t *testing.T, store *miniredis.Miniredis) *ClusterSupport {
-	cluster := NewClusterSupport(config.Config{
+// newClusterMember returns the cluster support of an instance that knows no others yet.
+func newClusterMember(t *testing.T, store *miniredis.Miniredis) *cluster.Member {
+	clusterMember := cluster.NewMember(config.Config{
 		InstanceAddr:    "me:1",
 		ValkeyURL:       "redis://" + store.Addr(),
 		MaxIdleAppConns: 1,
 		Cluster:         config.DefaultClusterSettings,
 	}, time.Second)
-	t.Cleanup(func() { cluster.Stop(context.Background()) })
-	return cluster
+	t.Cleanup(func() { clusterMember.Stop(context.Background()) })
+	return clusterMember
 }
 
 // pushThrough pushes to a connection of the owner through another instance, as the app would. Cancel ctx to simulate that
 // the app gives up.
-func pushThrough(ctx context.Context, cluster *ClusterSupport, ownerId string) *httptest.ResponseRecorder {
+func pushThrough(ctx context.Context, clusterMember *cluster.Member, ownerId string) *httptest.ResponseRecorder {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
-	engine.POST(fmt.Sprintf("%s/:%s", contract.MessagePath, contract.ConnIdPathParamName), pushHandler(newTestConnections(testSettings), 1024, cluster))
+	engine.POST(fmt.Sprintf("%s/:%s", contract.MessagePath, contract.ConnIdPathParamName), pushHandler(newTestConnections(testSettings), 1024, clusterMember))
 	answer := httptest.NewRecorder()
 	engine.ServeHTTP(answer, httptest.NewRequestWithContext(ctx, http.MethodPost, contract.MessagePath+"/"+ownerId+"-c1", strings.NewReader("hello")))
 	return answer

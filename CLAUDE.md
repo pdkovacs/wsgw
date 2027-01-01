@@ -66,6 +66,7 @@ Both of these run `task check`:
 - **`internal/ws.go`** — `wsConnections` registry and `connection` struct. A push is written to the client during the app's request, one at a time per connection (`sendLock`); a circuit breaker per connection sheds pushes when too many time out waiting for the lock
 - **`internal/relay.go`** — Client → app: each connection's `relay` sends the client's frames to the app in order, from a bounded buffer (`WSGW_APPWARD_DISPATCHER_QUEUE_SIZE`, 1024 by default), and then the disconnect notification. Best-effort: only timeouts are retried, within a retry budget that all connections share
 - **`internal/appclient/`** — The gateway's HTTP requests to the app
+- **`internal/cluster/`** — Cluster mode: forwards the app's requests to the instance that has the connection, which the connection id tells, and keeps track of the instances through their heartbeats in Valkey. See `doc/design/notes/owner-in-connection-id.md`
 - **`internal/contract/`** — What the gateway shares with the apps and the clients: endpoint paths, connection id
 - **`internal/config/`** — Environment-based config with `WSGW_` prefix (key vars: `SERVER_HOST`, `SERVER_PORT`, `APP_BASE_URL`)
 - **`pkgs/congestion/`** — Congestion control: circuit breaker, latency estimate, retry budget, `OverloadError`
@@ -76,7 +77,7 @@ Both of these run `task check`:
 
 The unit tests and the integration tests live in `internal/`, the end-to-end tests in `test/e2e/`:
 
-- **Unit tests** are in `package wsgw`.
+- **Unit tests** are in `package wsgw`, and in the packages below `internal/`.
 - **Integration tests** are in `package wsgw_test`, in the files named `*_integration_test.go`. Their helpers are in `integration_*_test.go`. They use testify suites that spin up a real WSGW server instance alongside a mock backend app (`test/mockapp/`). The unexported names they need are exposed in `internal/export_test.go`.
 
 Tests must run with `-parallel 1` for isolation. Suite names: `TestConnectingTestSuite`, `TestMessagesTestSuite`, `TestOpenedTooLateTestSuite`, `TestClusterSupportTestSuite`, `TestClusterFailureTestSuite`.

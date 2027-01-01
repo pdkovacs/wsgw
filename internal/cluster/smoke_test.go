@@ -1,4 +1,4 @@
-package wsgw
+package cluster
 
 import (
 	"context"

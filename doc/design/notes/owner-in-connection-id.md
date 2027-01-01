@@ -1,7 +1,7 @@
 # Tell the owner of a connection from its id
 
-**Decided on 2026-12-31** (see [Decided](#decided)), and implemented, except for the last of the [steps](#steps). "Now" in
-this note is the time before that.
+**Decided on 2026-12-31** (see [Decided](#decided)), and implemented in `internal/cluster`. "Now" in this note is the time
+before that.
 
 This is step 1 of [#28](https://github.com/pdkovacs/wsgw/issues/28): any instance can forward a push without looking up the
 connection in Valkey. It works behind any load balancer. Step 2, a load balancer that routes by the id, is out of scope, but

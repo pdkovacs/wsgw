@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 	wsgw "wsgw/internal"
+	"wsgw/internal/cluster"
 	"wsgw/internal/config"
 	"wsgw/internal/contract"
 	"wsgw/pkgs/logging"
@@ -114,10 +114,9 @@ func (s *clusterSupportTestSuite) TestConnectionIdTellsTheOwner() {
 		s.Require().NoError(err)
 		s.mockApp.On(mockapp.MockMethodDisconnected, client.connectionId)
 
-		instanceId, rest, _ := strings.Cut(string(client.connectionId), wsgw.InstanceIdSeparator)
-		s.Equal(string(createdId), rest)
-		_, err = xid.FromString(instanceId)
-		s.NoError(err)
+		instanceId, ok := cluster.InstanceIdOf(client.connectionId)
+		s.True(ok)
+		s.Equal(instanceId+"-"+string(createdId), string(client.connectionId))
 		ownerAddr, err := s.valkey.Get("wsgw:heartbeat:" + instanceId)
 		s.NoError(err)
 		s.Equal(addr, ownerAddr)
