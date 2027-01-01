@@ -280,4 +280,4 @@ Two working backends demonstrate the contract end-to-end:
 
 ## Status
 
-Early-stage. The wire contract is stable enough for the integration and e2e suites; expect breaking changes elsewhere. Built with Go 1.25. Released under the MIT License — see [LICENSE](LICENSE).
+Early-stage. The wire contract is stable enough for the integration and e2e suites; expect breaking changes elsewhere. Built with Go 1.26. Released under the MIT License — see [LICENSE](LICENSE).
