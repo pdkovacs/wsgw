@@ -231,7 +231,7 @@ func (s *clusterFailureTestSuite) TestPushesToADeadInstanceFailUntilItsHeartbeat
 	s.Zero(s.timesNotified(client), "a dead instance's connections end without a notification")
 }
 
-// The app needn't wait for the heartbeat of the crashed run to expire.
+// The app needn't wait for the heartbeat of the crashed instance to expire.
 func (s *clusterFailureTestSuite) TestConnectionsOfACrashedInstanceAreGoneAsSoonAsItIsBack() {
 	crashing := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
 	peer := s.instanceAddrs[0]
@@ -243,10 +243,10 @@ func (s *clusterFailureTestSuite) TestConnectionsOfACrashedInstanceAreGoneAsSoon
 
 	s.Equal(http.StatusGone, s.push(peer, client))
 	s.Equal(http.StatusGone, s.push(restarted.addr, client))
-	s.Equal(http.StatusNoContent, s.push(peer, s.connectTo(restarted.addr)), "the new run is reachable at once")
+	s.Equal(http.StatusNoContent, s.push(peer, s.connectTo(restarted.addr)), "the new instance is reachable at once")
 }
 
-// knownBy returns the run ids of the instances that the i-th instance knows.
+// knownBy returns the addresses of the instances that the i-th instance knows.
 func (s *clusterFailureTestSuite) knownBy(i int) map[string]string {
 	return s.wsGateways[i].KnownInstances()
 }
@@ -254,11 +254,11 @@ func (s *clusterFailureTestSuite) knownBy(i int) map[string]string {
 func (s *clusterFailureTestSuite) TestInstancesKnowEachOther() {
 	mortal := s.startMortalInstance(fmt.Sprintf("127.0.0.1:%d", freePort()))
 	client := s.connectTo(mortal.addr)
-	runId, _, _ := strings.Cut(string(client.connectionId), wsgw.RunIdSeparator)
+	instanceId, _, _ := strings.Cut(string(client.connectionId), wsgw.InstanceIdSeparator)
 
 	for i := range s.wsGateways {
 		s.eventually(func() bool { return len(s.knownBy(i)) == numClusterInstances+1 }, "an instance isn't known")
-		s.Equal(mortal.addr, s.knownBy(i)[runId])
+		s.Equal(mortal.addr, s.knownBy(i)[instanceId])
 	}
 }
 
@@ -273,8 +273,8 @@ func (s *clusterFailureTestSuite) TestInstancesStayKnownWhenValkeyFailsOrLosesIt
 
 	s.valkey.Resume()
 	s.valkey.FlushAll()
-	for runId := range before {
-		s.eventually(func() bool { return s.valkey.Exists("wsgw:heartbeat:" + runId) }, "the heartbeat hasn't been renewed")
+	for instanceId := range before {
+		s.eventually(func() bool { return s.valkey.Exists("wsgw:heartbeat:" + instanceId) }, "the heartbeat hasn't been renewed")
 	}
 	for i := range s.wsGateways {
 		s.Equal(before, s.knownBy(i))

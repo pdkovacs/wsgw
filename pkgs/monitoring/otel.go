@@ -66,7 +66,7 @@ func InitOtel(ctx context.Context, conf OtelConfig, otelScope string) func(conte
 	serviceComponent := "main"
 	serviceNamespace := conf.OtlpServiceNamespace
 	servcieName := conf.OtlpServiceName
-	serviceInstanceID := config.GetInstanceId()
+	serviceInstanceID := config.GetOtlpServiceInstanceId()
 
 	// See also https://github.com/pdkovacs/forked-quickpizza/commit/a5835b3b84d4ae995b8b886a6982a59f3997af2e
 	res, _ := resource.Merge(

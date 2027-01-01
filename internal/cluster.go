@@ -26,15 +26,15 @@ import (
 
 // Valkey key layout
 //
-//   wsgw:heartbeat:{runId}   STRING host:port (TTL)   — an instance's address, and its liveness
-//   wsgw:instances           SET    runId             — which instances to read
+//   wsgw:heartbeat:{instanceId}   STRING host:port (TTL)   — an instance's address, and its liveness
+//   wsgw:instances                SET    instanceId        — which instances to read
 //
 // There is nothing about the connections: a connection's id tells which instance has it. See cluster_instances.go.
 //
 // "host:port" is the address peers use to reach the instance over HTTP: the full address (rather than just IP), so
-// multiple instances can coexist on one host (the integration tests do this). runId is different each time an instance
-// starts. An instance that crashed and is back at the same address (on Kubernetes: the container restarted, the pod kept
-// its IP) is thus another one, and the connections of its previous run are gone.
+// multiple instances can coexist on one host (the integration tests do this). An instance is one start of the gateway,
+// with an id of its own. What is back at the same address after a crash (on Kubernetes: the container restarted, the pod
+// kept its IP) is thus another instance, and the connections of the previous one are gone.
 
 const keyPrefix = "wsgw:"
 
@@ -48,7 +48,7 @@ const (
 	peerAnswerMargin = 5 * time.Second
 )
 
-// instanceHeaderKey is the header that tells which run of which instance has answered a push or a disconnect request. The
+// instanceHeaderKey is the header that tells which instance has answered a push or a disconnect request. The
 // instance that forwarded the request learns from it whether the owner has answered. It is only meant for the instances:
 // the apps get it as well, because they use the same endpoints, but should ignore it.
 const instanceHeaderKey = "X-WSGW-INSTANCE"
@@ -62,8 +62,8 @@ var errForwardFailed = errors.New("failed to forward to connection owner")
 // instance's heartbeat.
 type ClusterSupport struct {
 	client valkey.Client
-	// myRunId identifies this run of this instance. It is part of the ids of the connections.
-	myRunId string
+	// myInstanceId is new each time the gateway starts. It is part of the ids of the connections.
+	myInstanceId string
 	// myAddr is where the peers reach this instance: host:port.
 	myAddr     string
 	httpScheme string
@@ -132,11 +132,11 @@ func NewClusterSupport(conf config.Config) *ClusterSupport {
 	}
 
 	return &ClusterSupport{
-		client:     client,
-		myRunId:    xid.New().String(),
-		myAddr:     myAddr,
-		httpScheme: scheme,
-		peerClient: peerClient,
+		client:       client,
+		myInstanceId: xid.New().String(),
+		myAddr:       myAddr,
+		httpScheme:   scheme,
+		peerClient:   peerClient,
 		// Not shorter than what a push can take at the owner. Otherwise, the app could be told that a push failed, which
 		// is delivered later.
 		peerAnswerTimeout: conf.Push.RegistrationWaitTimeout + conf.Push.SendLockTimeout + defaultClientWriteTimeout + peerAnswerMargin,
@@ -150,7 +150,7 @@ func NewClusterSupport(conf config.Config) *ClusterSupport {
 // Start launches the goroutine that refreshes the instances. It also refreshes them once synchronously: this instance is
 // known, and knows the others, before it accepts connections.
 func (c *ClusterSupport) Start(ctx context.Context) error {
-	logger := zerolog.Ctx(ctx).With().Str("unit", "cluster").Str("myRunId", c.myRunId).Str("myAddr", c.myAddr).Logger()
+	logger := zerolog.Ctx(ctx).With().Str("unit", "cluster").Str("myInstanceId", c.myInstanceId).Str("myAddr", c.myAddr).Logger()
 
 	if err := c.refreshInstances(ctx); err != nil {
 		logger.Error().Err(err).Msg("initial refresh of the instances failed")
@@ -200,13 +200,12 @@ func (c *ClusterSupport) forwardDisconnect(ctx context.Context, connId contract.
 // forward POSTs body to the same endpoint of the instance that owns the connection, which the connection id tells. The
 // owner's answer is the app's to see, whatever it is: 429 and 503 are how the owner tells the app to slow down. The error
 // is:
-//   - errOwnerNotFound, if the connection doesn't exist: no instance has made the id, or the run of the instance that
-//     made it is over;
+//   - errOwnerNotFound, if the connection doesn't exist: no instance has made the id, or the one that made it is gone;
 //   - errForwardFailed, if the owner can't be reached or doesn't answer, but may still be there;
 //   - another one, if this instance doesn't know the owner, and Valkey couldn't be asked.
 //
 // The caller has looked for the connection locally. If it is one of this instance's own, it has therefore ended. The same
-// goes for the connections of a previous run at the address of this instance. That also keeps requests from being
+// goes for the connections of a previous instance at the address of this one. That also keeps requests from being
 // forwarded in circles.
 func (c *ClusterSupport) forward(ctx context.Context, path string, connId contract.ConnectionID, body string) (peerAnswer, error) {
 	logger := zerolog.Ctx(ctx).With().Str("unit", "cluster").Str(contract.ConnectionIDKey, string(connId)).Logger()
@@ -221,13 +220,13 @@ func (c *ClusterSupport) forward(ctx context.Context, path string, connId contra
 		return failure
 	}
 
-	runId, ok := runIdOf(connId)
-	if !ok || runId == c.myRunId {
+	instanceId, ok := instanceIdOf(connId)
+	if !ok || instanceId == c.myInstanceId {
 		outcome = forwardConnectionGone
 		return peerAnswer{}, errOwnerNotFound
 	}
 
-	ownerAddr, err := c.addrOf(ctx, runId)
+	ownerAddr, err := c.addrOf(ctx, instanceId)
 	if errors.Is(err, errOwnerNotFound) {
 		outcome = forwardConnectionGone
 		return peerAnswer{}, errOwnerNotFound
@@ -239,12 +238,12 @@ func (c *ClusterSupport) forward(ctx context.Context, path string, connId contra
 	}
 	if ownerAddr == c.myAddr {
 		outcome = forwardConnectionGone
-		logger.Info().Msg("the connection belonged to a previous run of this instance")
+		logger.Info().Msg("the connection belonged to a previous instance at this address")
 		return peerAnswer{}, errOwnerNotFound
 	}
 	logger = logger.With().Str("ownerAddr", ownerAddr).Logger()
 
-	// The id comes from the app: only its run id has been checked.
+	// The id comes from the app: only its instance id has been checked.
 	peerUrl := fmt.Sprintf("%s://%s%s/%s", c.httpScheme, ownerAddr, path, url.PathEscape(string(connId)))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, peerUrl, strings.NewReader(body))
 	if err != nil {
@@ -255,7 +254,7 @@ func (c *ClusterSupport) forward(ctx context.Context, path string, connId contra
 
 	resp, connected, err := c.sendToPeer(req)
 	if err != nil {
-		if !connected && ctx.Err() == nil && c.forgetIfGone(ctx, runId) {
+		if !connected && ctx.Err() == nil && c.forgetIfGone(ctx, instanceId) {
 			outcome = forwardConnectionGone
 			logger.Info().Err(err).Msg("the instance that had the connection is gone")
 			return peerAnswer{}, errOwnerNotFound
@@ -266,12 +265,12 @@ func (c *ClusterSupport) forward(ctx context.Context, path string, connId contra
 	}
 
 	switch answeredBy := resp.Header.Get(instanceHeaderKey); {
-	case answeredBy == runId:
+	case answeredBy == instanceId:
 		outcome = forwardAnswered
 		return peerAnswer{status: resp.StatusCode, retryAfter: resp.Header.Get("Retry-After")}, nil
-	case isRunId(answeredBy):
+	case isInstanceId(answeredBy):
 		outcome = forwardConnectionGone
-		logger.Info().Str("answeredBy", answeredBy).Msg("another run has the address of the instance that had the connection")
+		logger.Info().Str("answeredBy", answeredBy).Msg("another instance has the address of the one that had the connection")
 		return peerAnswer{}, errOwnerNotFound
 	default:
 		outcome = forwardOwnerUnreachable

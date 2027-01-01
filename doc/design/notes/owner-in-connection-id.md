@@ -1,8 +1,11 @@
 # Tell the owner of a connection from its id
 
-**Decided on 2026-12-31**, not implemented yet: see [Decided](#decided). This is step 1 of [#28](https://github.com/pdkovacs/wsgw/issues/28): any
-instance can forward a push without looking up the connection in Valkey. It works behind any load balancer. Step 2, a load
-balancer that routes by the id, is out of scope, but must remain possible: see [Step 2 is optional](#step-2-is-optional).
+**Decided on 2026-12-31** (see [Decided](#decided)), and implemented, except for the last of the [steps](#steps). "Now" in
+this note is the time before that.
+
+This is step 1 of [#28](https://github.com/pdkovacs/wsgw/issues/28): any instance can forward a push without looking up the
+connection in Valkey. It works behind any load balancer. Step 2, a load balancer that routes by the id, is out of scope, but
+must remain possible: see [Step 2 is optional](#step-2-is-optional).
 
 ## What happens now
 
@@ -16,87 +19,90 @@ most of `cluster.go` keeps those records right: registering, deregistering, the 
 
 ## Proposal
 
-1. The connection id contains the **run id** of the instance that has the connection.
-2. Valkey has one record per **instance**, and none per connection: run id → address, with a TTL. It is the heartbeat.
-3. Each instance keeps a copy of those records in memory, and forwards by it.
+1. The connection id contains the **instance id** of the instance that has the connection.
+2. Valkey has one record per **instance**, and none per connection: instance id → address, with a TTL. It is the heartbeat.
+3. Each instance keeps a copy of those heartbeats in memory, and forwards by it.
+
+An **instance** is one start of the gateway: after a restart, it is a new instance, with a new id, even at the same address.
 
 The owner alone decides whether a connection exists. The others only have to know whether the owner does.
 
 ### The connection id
 
 ```
-{runId}-{connection}      e.g. d5a0c2hq7f0c73e8k1mg-d5a0c7pq7f0c73e8k1n0
+{instanceId}-{connection}      e.g. d5a0c2hq7f0c73e8k1mg-d5a0c7pq7f0c73e8k1n0
 ```
 
-- Both parts are xids, 41 characters in all. The run id is what `ownerId` has after the slash today: new at each start.
-- Cluster mode only. `connectHandler` puts the run id before the id that `createConnectionId` returns. A single instance
-  keeps its ids as they are.
+- Both parts are xids, 41 characters in all. The instance id is what `ownerId` has after the slash now.
+- Cluster mode only. `connectHandler` puts the instance id before the id that `createConnectionId` returns. A single
+  instance keeps its ids as they are.
 - For the apps, the id remains opaque, so that it can change again.
-- The run id is checked to be an xid before it becomes part of a Valkey key. An id without a valid one belongs to no
+- The instance id is checked to be an xid before it becomes part of a Valkey key. An id without a valid one belongs to no
   connection.
 
 **The address isn't in the id**, unlike in my recommendation on the issue. Step 1 has no use for it: an address from an id
-can't be trusted before it has been compared with the known instances, and those are found by the run id alone. Without it,
-a forged id can't direct a request anywhere, and no internal address gets out. Envoy would need it for step 2, which can add
-it then.
+can't be trusted before it has been compared with the known instances, and those are found by the instance id alone. Without
+the address, a forged id can't direct a request anywhere, and no internal address gets out. Envoy would need it for step 2,
+which can add it then.
 
 ### In Valkey
 
 ```
-wsgw:instance:{runId}   STRING host:port (TTL)   the heartbeat, and the address for the peers
-wsgw:instances          SET    runId             which instances to read
+wsgw:heartbeat:{instanceId}   STRING host:port (TTL)   the heartbeat, and the address for the peers
+wsgw:instances                SET    instanceId        which instances to read
 ```
 
 The set is there because listing the instances with `SCAN` would go through all keys of a Valkey that may be shared.
 
 Every `WSGW_HEARTBEAT_INTERVAL` (5 s), each instance
 
-1. renews its own record, and adds itself to the set;
-2. reads the set, then the records of its members;
-3. updates its copy, and removes members without a record from the set. If one of them is alive after all, it is back at its
-   next heartbeat.
+1. renews its own heartbeat, and adds itself to the set;
+2. reads the set, then the heartbeats of its members;
+3. updates its copy, and removes members without a heartbeat from the set. If one of them is alive after all, it is back
+   when it renews its heartbeat.
 
 The first round happens before the instance accepts connections, and it doesn't start if that fails, as now. On a graceful
-stop, it removes its record and its member when its connections have ended.
+stop, it removes its heartbeat and its member when its connections have ended.
 
 ### The copy in memory
 
 - **Valkey can't be read:** the copy stays as it is.
-- **An instance has no record any more:** it stays in the copy until its record has been missing in every successful read for
-  a heartbeat TTL. After an outage of Valkey, all records have expired, and this gives the others time to renew theirs.
+- **An instance has no heartbeat any more:** it stays in the copy until its heartbeat has been missing in every successful
+  read for a heartbeat TTL. After an outage of Valkey, all heartbeats have expired, and this gives the others time to renew
+  theirs.
 
 ### Forwarding
 
-`pushHandler` and `disconnectHandler` look in their own registry first, as now. Otherwise, by the id's run id:
+`pushHandler` and `disconnectHandler` look in their own registry first, as now. Otherwise, by the id's instance id:
 
-| Run id | What is known | Answer |
+| Instance id | What is known | Answer |
 |---|---|---|
 | none, or not valid | | `410` |
 | this instance's own | the connection has ended | `410` |
 | in the copy | the owner answers | the owner's answer |
-| | another run answers at that address | `410` |
-| | no connection to it, and no record in Valkey | `410`, and it is removed from the copy |
-| | no connection to it, and it has a record, or Valkey can't be asked | `502` |
+| | another instance answers at that address | `410` |
+| | no connection to it, and no heartbeat in Valkey | `410`, and it is removed from the copy |
+| | no connection to it, and it has a heartbeat, or Valkey can't be asked | `502` |
 | | connected, but no answer in time, or one that isn't wsgw's | `502` |
-| not in the copy | it has a record | added to the copy, then as above |
-| | no record | `410` |
+| not in the copy | it has a heartbeat | added to the copy, then as above |
+| | no heartbeat | `410` |
 | | Valkey can't be asked | `500` |
 
 `POST /disconnect/{id}` answers `204` where this says `410`, as now.
 
 - **Not in the copy** is normal for an instance that has just started: the app can push to its first connections before the
   others' next round. That is why Valkey is asked before the `410`.
-- **Which run has answered:** each instance adds its run id to its answers to `/message` and `/disconnect`, in a header
+- **Which instance has answered:** each instance adds its id to its answers to `/message` and `/disconnect`, in a header
   (`X-WSGW-INSTANCE`). It tells a restart at the same address, and an address that something else has got since.
-- **No circles:** if an instance gets a push for a run that is recorded at its own address, that run is a previous one of its
-  own: `410`. The current code has the same rule.
+- **No circles:** if an instance gets a push for another one that is known at the same address as its own, that one is its
+  predecessor there: `410`. The current code has the same rule.
 
 ### What goes away
 
 - `registerConnection` and `deregisterConnection`, with two round trips to Valkey per connection, and up to 2 s of waiting in
   each connect while Valkey hangs
 - the sweeper and its turns, the reconciler, `myConns`
-- the old heartbeat, `wsgw:heartbeat:{ownerId}`: the record per instance takes its place
+- the old heartbeat, `wsgw:heartbeat:{ownerId}`: the heartbeat described above takes its place
 - `WSGW_SWEEP_INTERVAL`, `WSGW_RECONCILE_INTERVAL`
 - the metrics `wsgw_cluster_reaped_*`, `_sweep_duration`, `_reconcile*`, `_registration_failures`, and the outcome `stale`
   of `wsgw_cluster_forwards_total`; their panels in the Grafana dashboard
@@ -112,7 +118,7 @@ New metrics: `wsgw_cluster_instances` (how many are in the copy), and `wsgw_clus
 | Valkey has lost its data (#14) | `410` for live connections, for up to 10 s | delivered |
 | Valkey is back after a long outage (#19) | `410` for live connections, for up to 10 s | delivered |
 | An instance has crashed | `502` for up to 25 s, then `410` | `502` for up to 15 s, then `410` |
-| Restart at the same address | `410` as soon as the new run answers | the same |
+| Restart at the same address | `410` as soon as the new instance answers | the same |
 | An instance has stopped gracefully | `410` | the same, but the first push may wait up to 2 s to connect |
 
 "Delivered" assumes that the instance has the owner in its copy, i.e. that both were running when Valkey was last available.
@@ -125,9 +131,9 @@ A live connection can still get `410`:
 
 - **An instance alone is cut off from Valkey** for longer than two heartbeat TTLs, so that the others drop it. They could
   ask it before that, as #19 suggests. Left out until it proves necessary: today, one TTL and a sweep are enough.
-- **Valkey has just come back without the owner's record, and the called instance doesn't have the owner in its copy.** Only
+- **Valkey has just come back without the owner's heartbeat, and the called instance doesn't have the owner in its copy.** Only
   possible until the owner's next heartbeat, at most 5 s.
-- **The owner can't be reached, just when its record is missing although it is alive**, because Valkey has lost its data, or
+- **The owner can't be reached, just when its heartbeat is missing although it is alive**, because Valkey has lost its data, or
   has just come back. The called instance then takes the owner for dead, even if it has it in its copy. This takes two
   failures at once, and is only possible until the owner's next heartbeat, too.
 
@@ -174,18 +180,13 @@ The alternative is a version in between that writes and reads both. I don't thin
 
 Each can be a pull request. The first two change nothing for the app.
 
-1. The run id in the connection id.
-2. The records per instance, and the copy in memory, next to the current records.
+1. The instance id in the connection id.
+2. The heartbeats with the addresses, and the copy in memory, next to the current records.
 3. Forwarding by the copy, with the failure tests.
 4. Remove the records per connection, the sweeper, the reconciler, the old heartbeat, their settings and metrics. README,
-   dashboard. Then call the records per instance what they are, heartbeats, in the code and in Valkey:
-   `wsgw:heartbeat:{runId}` instead of `wsgw:instance:{runId}`.
-
-   `ownerId` and `myId` go away with the old records. Then, in a commit of its own, the run id becomes the **instance id**,
-   in the code and in this note (`runId` → `instanceId`, `myRunId` → `myInstanceId` etc.). An instance is one start of the
-   gateway: after a restart, it is a new instance, even at the same address. The name has to be freed first, since it is
-   used for telemetry now: `config.GetInstanceId()` → `GetOtlpServiceInstanceId()`, and `instanceId` in the logs →
-   `serviceInstanceId`. `Config.OtlpServiceInstanceId` is never read, and goes away.
+   dashboard. Then the names: before this, the heartbeats were called records (`wsgw:instance:*`), and the instance ids run
+   ids. What was called instance id is only for telemetry: `service.instance.id` in the metrics and the traces, and
+   `serviceInstanceId` in the logs.
 5. Move the cluster support to a package of its own: [#43](https://github.com/pdkovacs/wsgw/issues/43).
 
 ## Decided

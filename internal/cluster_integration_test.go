@@ -99,7 +99,7 @@ func (s *clusterSupportTestSuite) TestRelayAMessageToApp() {
 	wg.Wait()
 }
 
-// TestConnectionIdTellsTheOwner: a connection's id starts with the run id of the instance that has it, under which Valkey has
+// TestConnectionIdTellsTheOwner: a connection's id starts with the id of the instance that has it, under which Valkey has
 // the instance's address.
 func (s *clusterSupportTestSuite) TestConnectionIdTellsTheOwner() {
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
@@ -107,26 +107,26 @@ func (s *clusterSupportTestSuite) TestConnectionIdTellsTheOwner() {
 	createdId := wsgw.CreateID(ctx)
 	s.connIdGenerator = func() contract.ConnectionID { return createdId }
 
-	runIds := map[string]struct{}{}
+	instanceIds := map[string]struct{}{}
 	for _, addr := range s.instanceAddrs {
 		client := NewClient(addr, nil)
 		_, err := client.connect(ctx)
 		s.Require().NoError(err)
 		s.mockApp.On(mockapp.MockMethodDisconnected, client.connectionId)
 
-		runId, rest, _ := strings.Cut(string(client.connectionId), wsgw.RunIdSeparator)
+		instanceId, rest, _ := strings.Cut(string(client.connectionId), wsgw.InstanceIdSeparator)
 		s.Equal(string(createdId), rest)
-		_, err = xid.FromString(runId)
+		_, err = xid.FromString(instanceId)
 		s.NoError(err)
-		ownerAddr, err := s.valkey.Get("wsgw:heartbeat:" + runId)
+		ownerAddr, err := s.valkey.Get("wsgw:heartbeat:" + instanceId)
 		s.NoError(err)
 		s.Equal(addr, ownerAddr)
-		runIds[runId] = struct{}{}
+		instanceIds[instanceId] = struct{}{}
 
 		_ = client.disconnect(ctx)
 		<-s.mockApp.OnDisconnect(client.connectionId)
 	}
-	s.Len(runIds, numClusterInstances, "each instance has a run id of its own")
+	s.Len(instanceIds, numClusterInstances, "each instance has an id of its own")
 }
 
 // TestForwardAPush: this is the test that actually exercises cluster mode.
@@ -321,7 +321,7 @@ func (s *clusterSupportTestSuite) TestPushViaPeerBeforeTheWebSocketIsAccepted() 
 	defer cancel()
 	createdId := wsgw.CreateID(ctx)
 	s.connIdGenerator = func() contract.ConnectionID { return createdId }
-	connId := s.wsGateways[ownerIdx].WithRunId(createdId)
+	connId := s.wsGateways[ownerIdx].WithInstanceId(createdId)
 
 	pushed := make(chan error, 1)
 	s.mockApp.BeforeAccepting(connId, func() {
