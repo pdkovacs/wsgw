@@ -63,8 +63,12 @@ spec:
                 secretKeyRef:
                   name: wsgw-e2e-app-users
                   key: PASSWORD_CREDENTIALS
+            # Where the pushes go: wsgw, or in cluster mode the Envoy in front of it. Set by the task that deploys wsgw
             - name: E2EAPP_WSGW_HOST
-              value: "wsgw"
+              valueFrom:
+                configMapKeyRef:
+                  name: wsgw-cluster-mode
+                  key: PUSH_HOST
             - name: E2EAPP_WSGW_PORT
               value: "8080"
             - name: E2EAPP_DEV_LOG_FILE

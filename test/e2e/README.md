@@ -50,9 +50,30 @@ task e2e:k8s-impl:app NAMESPACE=wsgw-e2e E2EAPP_SCALE=1
   ```
 * `kubectl -n wsgw-e2e scale deployment/wsgw-e2e-app --replicas=N` changes the number until the next `task e2e:k8s-impl:app`. Envoy finds the new instances within seconds.
 
+## wsgw instances
+
+By default, there is one instance of wsgw, without cluster mode. To run several:
+
+```
+task k8s-all NAMESPACE=wsgw-e2e CLUSTER_MODE=on GATEWAY_INSTANCES=3
+```
+
+* `CLUSTER_MODE=on` sets `WSGW_VALKEY_URL`, and puts Envoy (`wsgw-proxy`) in front of wsgw for the app's pushes, also with one instance. It balances per request: the app keeps its connections open, so a plain service would spread the pushes unevenly. The instances use the same Valkey as the app's connection tracking.
+* The clients connect to the service `wsgw`, not to Envoy. Each opens a connection of its own, so they spread anyway.
+* The setting is in the config map `wsgw-cluster-mode`, which wsgw and the app read when they start. After changing it with `task k8s`, run `task e2e:k8s-impl:app`, too. `k8s-all` does both.
+* To check the spread, see how many pushes Envoy sent to each instance, and how many connections each has, while a run is going on:
+  ```
+  kubectl -n wsgw-e2e port-forward deployment/wsgw-proxy 9901 &
+  curl -s localhost:9901/clusters | grep rq_total
+  kubectl -n wsgw-e2e exec deployment/valkey -- sh -c \
+    'for key in $(valkey-cli --scan --pattern "wsgw:connections:*"); do echo $key $(valkey-cli scard $key); done'
+  ```
+  With N instances, about (N-1)/N of the pushes are forwarded: `wsgw_cluster_forwards_total` in Prometheus.
+* The [rounds](rounds/README.md) don't know cluster mode yet.
+
 ## Traces
 
-The three deploy tasks (`k8s-impl:single`, `e2e:k8s-impl:app`, `e2e:k8s-impl:driver`) switch traces off. wsgw, the test app and the test driver would otherwise record spans for every push, which takes about a quarter of the throughput. Switch them on with `TRACES=on`, in all three tasks, or the traces will have gaps:
+The three deploy tasks (`k8s-impl:gateway`, `e2e:k8s-impl:app`, `e2e:k8s-impl:driver`) switch traces off. wsgw, the test app and the test driver would otherwise record spans for every push, which takes about a quarter of the throughput. Switch them on with `TRACES=on`, in all three tasks, or the traces will have gaps:
 
 ```
 task k8s-all NAMESPACE=wsgw-e2e TRACES=on
@@ -62,7 +83,7 @@ Metrics don't depend on this setting.
 
 ## Logs
 
-wsgw and the test app write their logs from a background goroutine. `LOG_IN_BACKGROUND=off` makes them write each line directly, in the tasks `k8s-impl:single` and `e2e:k8s-impl:app`:
+wsgw and the test app write their logs from a background goroutine. `LOG_IN_BACKGROUND=off` makes them write each line directly, in the tasks `k8s-impl:gateway` and `e2e:k8s-impl:app`:
 
 ```
 task k8s-all NAMESPACE=wsgw-e2e LOG_IN_BACKGROUND=off

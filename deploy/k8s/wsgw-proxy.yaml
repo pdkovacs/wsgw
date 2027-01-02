@@ -1,0 +1,70 @@
+# Envoy in front of the wsgw instances, for the backend's pushes. Used in cluster mode only.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wsgw-proxy
+spec:
+  # No replicas: `task k8s-impl:gateway` sets them, 1 in cluster mode and otherwise 0
+  selector:
+    matchLabels:
+      app: wsgw-proxy
+  template:
+    metadata:
+      labels:
+        app: wsgw-proxy
+        # Alloy derives Loki's "app" label from this one
+        app.kubernetes.io/name: wsgw-proxy
+    spec:
+      containers:
+        - name: envoy
+          image: envoyproxy/envoy:v1.40.2
+          args: ["-c", "/etc/envoy/envoy.yaml"]
+          ports:
+            - containerPort: 8080
+          # Envoy accepts once its first DNS lookup of wsgw's instances is done
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 2
+          volumeMounts:
+            - name: config
+              mountPath: /etc/envoy
+          resources:
+            requests:
+              memory: "64M"
+            limits:
+              memory: "512M"
+      volumes:
+        - name: config
+          configMap:
+            # Created from wsgw-envoy.yaml by `task k8s-impl:gateway`
+            name: wsgw-proxy-config
+---
+# The backend sends its pushes here in cluster mode
+apiVersion: v1
+kind: Service
+metadata:
+  name: wsgw-proxy
+spec:
+  selector:
+    app: wsgw-proxy
+  ports:
+    - protocol: TCP
+      port: 8080
+      targetPort: 8080
+  type: ClusterIP
+---
+# Headless: its name resolves to every ready wsgw instance, for Envoy to balance over. The clients connect to the service
+# wsgw instead: each opens a TCP connection of its own, so an ordinary service spreads them.
+apiVersion: v1
+kind: Service
+metadata:
+  name: wsgw-pods
+spec:
+  clusterIP: None
+  selector:
+    app: wsgw
+  ports:
+    - protocol: TCP
+      port: 8080
+      targetPort: 8080
